@@ -41,7 +41,7 @@ import androidx.compose.ui.unit.sp
     if (song == null) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             DisplayTitle("Make room for music.")
-            Button(onClick = { vm.startRandomPlayback() }, enabled = vm.isActivePlayer, modifier = Modifier.tvFocusFeedback()) { Text("Start your mix") }
+            Button(onClick = { vm.startRandomPlayback() }, enabled = vm.isActivePlayer, modifier = Modifier.tvFocusFeedback()) { Text(if (vm.mixDiscovery == MixDiscovery.STANDARD) "Start your mix" else vm.mixDiscovery.title) }
         }
         return
     }

@@ -55,11 +55,13 @@ class LocalHarmonicastCore(
             val now = nowMillis()
             val cutoff = replayWindow.cutoff(now)
             val local = recentPlays.snapshot(now)
-            val candidates = if (mode == MixDiscovery.STANDARD) {
+            val candidates = if (mode == MixDiscovery.SHUFFLE) {
+                plex.random(source, 12).filter { eligibleForAutomaticMix(it, cutoff, local) }
+            } else if (mode == MixDiscovery.STANDARD) {
                 val pools = plex.jukeboxPools(source, 12) { eligibleForAutomaticMix(it, cutoff, local) }
                 chooseJukeboxTracks(pools, 12, storage.read("local.ratedTrackShare")?.toIntOrNull()?.coerceIn(0, 10) ?: 8,
                     0, MusicTuningStore(storage).read()).songs
-            } else plex.rediscoveryTracks(source, mode).filter {
+            } else plex.rediscoveryTracks(source, mode) {
                 eligibleForAutomaticMix(it, cutoff, local) && rediscoveryEligible(it, mode, now, local)
             }
             fun covers(tracks: List<Song>) = tracks.filter { it.artworkUri != null }.distinctBy {
@@ -106,6 +108,7 @@ class LocalHarmonicastCore(
     override val queue: MusicQueue = object : MusicQueue {
         override suspend fun songs() = readSongs("local.queue")
         override suspend fun dequeue(): QueueSelection {
+            if (!sourceStillSelected()) return QueueSelection(null)
             var removedAutomatic = false
             while (true) {
                 val candidate = songs().firstOrNull() ?: run {
@@ -133,6 +136,7 @@ class LocalHarmonicastCore(
                 // the new queue head and never overwrite newly added requests.
                 val removed = QueueTransactions.mutex.withLock {
                     val latest = songs()
+                    if (!sourceStillSelected()) return QueueSelection(null)
                     if (latest.firstOrNull() != candidate) false else {
                         writeSongs("local.queue", latest.drop(1)); true
                     }
@@ -147,6 +151,7 @@ class LocalHarmonicastCore(
             }
         }
         override suspend fun add(song: Song) = QueueTransactions.mutex.withLock {
+            check(sourceStillSelected()) { "Plex library changed" }
             val current = songs()
             val requested = song.copy(isManual = true, isPlaylistTrack = false)
             val updated = fairManualQueue(current + requested)
@@ -154,6 +159,7 @@ class LocalHarmonicastCore(
             LocalCoreEvents.publish(CoreEvent.QUEUE_CHANGED)
         }
         override suspend fun addGuest(song: Song, pending: () -> Int) = QueueTransactions.mutex.withLock {
+            check(sourceStillSelected()) { "Plex library changed" }
             val current = songs()
             if (current.count { it.isManual && it.addedByEmail == song.addedByEmail } + pending() >= 5)
                 throw AcquisitionFailure(429, "You already have 5 songs queued or being acquired")
@@ -161,6 +167,7 @@ class LocalHarmonicastCore(
             LocalCoreEvents.publish(CoreEvent.QUEUE_CHANGED)
         }
         override suspend fun addOnce(requestId: String, song: Song) = QueueTransactions.mutex.withLock {
+            check(sourceStillSelected()) { "Plex library changed" }
             val fulfilled = JSONArray(storage.read("acquisition.fulfilled") ?: "[]")
             if ((0 until fulfilled.length()).any { fulfilled.getString(it) == requestId }) return@withLock
             val updated = fairManualQueue(songs() + song.copy(isManual = true, isPlaylistTrack = false))
@@ -171,23 +178,50 @@ class LocalHarmonicastCore(
         }
         override suspend fun addAll(songs: List<Song>, next: Boolean) = QueueTransactions.mutex.withLock {
             val current = songs()
-            writeSongs("local.queue", if (next) songs + current else current + songs)
-            if (songs.isNotEmpty()) LocalCoreEvents.publish(CoreEvent.QUEUE_CHANGED)
-        }
-        override suspend fun remove(id: String) = QueueTransactions.mutex.withLock {
-            writeSongs("local.queue", songs().filterNot { it.id == id })
+            if (songs.isEmpty() || !sourceStillSelected()) return@withLock
+            // Explicit additions belong ahead of prefetched music. Preserve Play next
+            // and the original order (including duplicates) within each collection.
+            val position = when {
+                next -> 0
+                songs.all { it.isManual } -> current.indexOfFirst { !it.isManual }.takeIf { it >= 0 } ?: current.size
+                else -> current.size
+            }
+            writeSongs("local.queue", current.toMutableList().apply { addAll(position, songs) })
             LocalCoreEvents.publish(CoreEvent.QUEUE_CHANGED)
         }
-        override suspend fun resetAutomaticTail() = QueueTransactions.mutex.withLock {
-            storage.write(mapOf("local.mixEpoch" to java.util.UUID.randomUUID().toString()))
-            writeSongs("local.queue", songs().filter { it.isManual })
-            storage.write(mapOf("local.radioActive" to "false", "local.radioSeed" to "", "local.radioReturnSeed" to "", "local.offlinePlayback" to "false", "local.radioRecent" to "[]", ReplayWindow.STATUS_KEY to ""))
-            LocalCoreEvents.publish(CoreEvent.QUEUE_CHANGED)
+        override suspend fun remove(id: String) {
+            val current = songs()
+            val index = current.indexOfFirst { it.id == id }
+            if (index >= 0) removeAt(index, current[index])
         }
-        override suspend fun clear() = QueueTransactions.mutex.withLock {
-            storage.write(mapOf("local.mixEpoch" to java.util.UUID.randomUUID().toString()))
-            writeSongs("local.queue", emptyList())
-            storage.write(mapOf("local.radioActive" to "false", "local.radioSeed" to "", "local.radioRecent" to "[]", "local.radioReturnSeed" to "", "local.offlinePlayback" to "false"))
+        override suspend fun removeAt(index: Int, expected: Song): Boolean = QueueTransactions.mutex.withLock {
+            val current = songs()
+            if (!sourceStillSelected() || current.getOrNull(index) != expected) return@withLock false
+            writeSongs("local.queue", current.toMutableList().apply { removeAt(index) })
+            LocalCoreEvents.publish(CoreEvent.QUEUE_CHANGED)
+            true
+        }
+        override suspend fun resetAutomaticTail(mode: MixDiscovery?) = QueueTransactions.mutex.withLock {
+            resetQueue(songs().filter { it.isManual }, mode = mode)
+        }
+        override suspend fun clear() = replace(emptyList())
+        override suspend fun replace(songs: List<Song>, offline: Boolean) = QueueTransactions.mutex.withLock {
+            resetQueue(songs, offline)
+        }
+        private fun resetQueue(tracks: List<Song>, offline: Boolean = false, mode: MixDiscovery? = null) {
+            if (!sourceStillSelected()) return
+            // One commit so a refill or a guest request never sees an intermediate empty queue.
+            storage.write(buildMap {
+                put("local.mixEpoch", java.util.UUID.randomUUID().toString())
+                put("local.queue", JSONArray(tracks.map(::encodeSong)).toString())
+                put("local.radioActive", "false")
+                put("local.radioSeed", "")
+                put("local.radioReturnSeed", "")
+                put("local.radioRecent", "[]")
+                put("local.offlinePlayback", offline.toString())
+                put(ReplayWindow.STATUS_KEY, "")
+                if (mode != null) put("local.mixDiscovery", mode.name)
+            })
             LocalCoreEvents.publish(CoreEvent.QUEUE_CHANGED)
         }
         override suspend fun somewhereDifferent(): Int = QueueTransactions.mutex.withLock {
@@ -233,6 +267,7 @@ class LocalHarmonicastCore(
             return@withLock additions.size
         }
         override suspend fun enableAutomaticPlayback() {
+            if (!sourceStillSelected()) return
             if (storage.read("local.offlinePlayback") == "true") return
             // Keep radio continuity separate from the general automatic mix. The mutex
             // makes simultaneous refill callers observe one batch, and clear cannot
@@ -267,28 +302,58 @@ class LocalHarmonicastCore(
                 val cutoff = replayWindow.cutoff(nowMillis())
                 val local = recentPlays.snapshot(nowMillis())
                 val mode = MixPresetStore(storage).discovery
-                val pools = if (mode == MixDiscovery.STANDARD) plex.jukeboxPools(source) { it.id !in excluded && eligibleForAutomaticMix(it, cutoff, local) }
-                    else plex.rediscoveryTracks(source, mode).filter {
-                        it.id !in excluded && eligibleForAutomaticMix(it, cutoff, local) && rediscoveryEligible(it, mode, nowMillis(), local)
-                    }.let { PlexJukeboxPools(it.filter { song -> (song.rating ?: 0.0) > 1.0 }, it.filter { song -> song.rating == null }, it) }
-                val share = ratedTrackShare()
+                fun eligible(song: Song) = song.id !in excluded && eligibleForAutomaticMix(song, cutoff, local)
                 val start = storage.read("local.jukeboxMixIndex")?.toIntOrNull()?.coerceAtLeast(0) ?: 0
-                val selection = chooseJukeboxTracks(pools, needed, share, start, MusicTuningStore(storage).read(),
-                    existingSongs = listOfNotNull(state.nowPlaying.song) + waiting)
-                // Preserve requests added during candidate loading.
+                val savedDeck = storage.read(ShuffleDeck.KEY)
+                val shuffle = if (mode == MixDiscovery.SHUFFLE) {
+                    // Start after at most one group of successful row lookups. The
+                    // existing cache job fills the rest once the first song starts.
+                    val batchSize = if (waiting.isEmpty() && settings?.enabled == true) minOf(needed, 4) else needed
+                    try {
+                        plex.shuffleLibrary(source, savedDeck, batchSize, ::eligible)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (sourceStillSelected() && epoch == storage.read("local.mixEpoch") &&
+                            mode == MixPresetStore(storage).discovery && songs().isEmpty()) {
+                            storage.write(mapOf(ReplayWindow.STATUS_KEY to "Couldn’t load library shuffle from Plex. Try again."))
+                            LocalCoreEvents.publish(CoreEvent.CHANGED)
+                        }
+                        throw e
+                    }
+                } else null
+                val selected = shuffle?.songs ?: run {
+                    val pools = if (mode == MixDiscovery.STANDARD) plex.jukeboxPools(source, eligible = ::eligible)
+                    else plex.rediscoveryTracks(source, mode) {
+                        eligible(it) && rediscoveryEligible(it, mode, nowMillis(), local)
+                    }.let { PlexJukeboxPools(it.filter { song -> (song.rating ?: 0.0) > 1.0 }, it.filter { song -> song.rating == null }, it) }
+                    chooseJukeboxTracks(pools, needed, ratedTrackShare(), start, MusicTuningStore(storage).read(),
+                        existingSongs = listOfNotNull(state.nowPlaying.song) + waiting).songs
+                }
+                // Another refill, request or explicit mode change may have won while Plex was loading.
                 QueueTransactions.mutex.withLock {
-                // A user may have started radio while the general mix was loading.
-                if (storage.read("local.radioActive") == "true" || epoch != storage.read("local.mixEpoch") || !sourceStillSelected()) return@withLock
-                val latest = songs()
-                val playing = playback.snapshot().nowPlaying.song?.id
-                val additions = selection.songs.filter { candidate -> candidate.id != playing && latest.none { it.id == candidate.id } }
-                    .take((target - latest.size).coerceAtLeast(0)).map { it.copy(isManual = false) }
-                val status = if (additions.isEmpty() && latest.isEmpty()) ReplayWindow.EMPTY_MESSAGE else ""
-                val statusChanged = storage.read(ReplayWindow.STATUS_KEY) != status
-                writeSongs("local.queue", latest + additions)
-                storage.write(mapOf(ReplayWindow.STATUS_KEY to status, "local.jukeboxMixIndex" to selection.nextMixIndex.toString()))
-                if (additions.isNotEmpty()) LocalCoreEvents.publish(CoreEvent.QUEUE_CHANGED)
-                else if (statusChanged) LocalCoreEvents.publish(CoreEvent.CHANGED)
+                    if (storage.read("local.radioActive") == "true" || storage.read("local.offlinePlayback") == "true" ||
+                        epoch != storage.read("local.mixEpoch") || !sourceStillSelected() ||
+                        mode != MixPresetStore(storage).discovery) return@withLock
+                    if (shuffle != null && savedDeck != storage.read(ShuffleDeck.KEY)) return@withLock
+                    val latest = songs()
+                    val playing = playback.snapshot().nowPlaying.song?.id
+                    val additions = selected.filter { candidate -> candidate.id != playing && latest.none { it.id == candidate.id } }
+                        .take((target - latest.size).coerceAtLeast(0)).map { it.copy(isManual = false) }
+                    val status = when {
+                        latest.isNotEmpty() || additions.isNotEmpty() -> ""
+                        shuffle?.more == true -> "No eligible tracks in this batch. Shuffle again to keep looking."
+                        else -> ReplayWindow.EMPTY_MESSAGE
+                    }
+                    val statusChanged = storage.read(ReplayWindow.STATUS_KEY) != status
+                    storage.write(buildMap {
+                        put("local.queue", JSONArray((latest + additions).map(::encodeSong)).toString())
+                        put(ReplayWindow.STATUS_KEY, status)
+                        if (shuffle != null) put(ShuffleDeck.KEY, shuffle.deck.encode())
+                        else put("local.jukeboxMixIndex", (start + additions.size).toString())
+                    })
+                    if (additions.isNotEmpty()) LocalCoreEvents.publish(CoreEvent.QUEUE_CHANGED)
+                    else if (statusChanged) LocalCoreEvents.publish(CoreEvent.CHANGED)
                 }
             }
         }
@@ -312,6 +377,7 @@ class LocalHarmonicastCore(
         override suspend fun skip() = LocalCoreEvents.publish(CoreEvent.FORCE_SKIP)
         override suspend fun isActivePlayer() = true
         override suspend fun publish(song: Song?, isPlaying: Boolean, isAutoQueue: Boolean) {
+            if (!sourceStillSelected()) return
             val previous = snapshot()
             if (song != null && isPlaying && (previous.nowPlaying.song?.id != song.id || !previous.nowPlaying.isPlaying)) {
                 recentPlays.record(song.id, nowMillis())
@@ -339,6 +405,8 @@ class LocalHarmonicastCore(
                 previous.nowPlaying.song?.takeIf { it.id == current.id }
                     ?.let { current.copy(rating = it.rating) } ?: current
             }
+            // Metadata resolution may have suspended across sign-out or a library switch.
+            if (!sourceStillSelected()) return
             val value = JSONObject()
                 .put("song", displayedSong?.let(::encodeSong) ?: JSONObject.NULL)
                 .put("isPlaying", isPlaying)
@@ -355,6 +423,7 @@ class LocalHarmonicastCore(
             LocalCoreEvents.publish(CoreEvent.CHANGED)
         }
         override suspend fun savePosition(seconds: Double) {
+            if (!sourceStillSelected()) return
             val state = snapshot()
             val value = JSONObject()
                 .put("song", state.nowPlaying.song?.let(::encodeSong) ?: JSONObject.NULL)
@@ -377,6 +446,7 @@ class LocalHarmonicastCore(
             if (sourceStillSelected() && storage.read("local.offlinePlayback") != "true" && source.canWriteToPlex && offline?.connected() != false && submission) plex.scrobble(source, id)
         }
         override suspend fun recordEvent(song: Song, event: String, progress: Double) {
+            if (!sourceStillSelected()) return
             if (event == "complete" || event == "skip") recentPlays.record(song.id, nowMillis())
             try {
                 if (sourceStillSelected() && storage.read("local.offlinePlayback") != "true" && offline?.connected() != false && PlexAccessPolicy.forSource(configuredSource, joinedGuest = false).canRateTracks && AutomaticPlexRatings(storage).enabled && event in setOf("complete", "skip")) {
@@ -399,6 +469,7 @@ class LocalHarmonicastCore(
             } catch (e: Exception) {
                 android.util.Log.e("HarmonicastCore", "Could not update automatic rating", e)
             }
+            if (!sourceStillSelected()) return
             val history = storage.read("local.playbackHistory")?.let { runCatching { JSONArray(it) }.getOrNull() } ?: JSONArray()
             history.put(JSONObject().put("song", encodeSong(song)).put("event", event)
                 .put("progress", progress.coerceIn(0.0, 1.0)).put("at", nowMillis()))
@@ -425,19 +496,23 @@ class LocalHarmonicastCore(
             if (shouldSkipAfterVote(up, state.isAutoQueue)) LocalCoreEvents.publish(CoreEvent.FORCE_SKIP)
         }
         override suspend fun vote(up: Boolean) = LocalCoreEvents.ratingMutex.withLock {
+            check(sourceStillSelected()) { "Plex library changed" }
             check(PlexAccessPolicy.forSource(configuredSource, joinedGuest = false).canRateTracks) { "Connect a personal Plex library to rate tracks" }
             val state = playback.snapshot()
             val current = state.nowPlaying.song
                 ?: throw IllegalStateException("No song is currently playing")
             val fresh = plex.track(source, current.id) ?: current
+            check(sourceStillSelected()) { "Plex library changed" }
             val points = ((fresh.rating ?: 5.0) * 10).toInt()
             val saved = plex.rate(source, current.id, (points + if (up) 10 else -10).coerceIn(0, 100) / 10.0)
+            if (!sourceStillSelected()) return@withLock
             updateDisplayedRating(current.id, saved)
             if (shouldSkipAfterVote(up, state.isAutoQueue) && playback.snapshot().nowPlaying.song?.id == current.id) LocalCoreEvents.publish(CoreEvent.FORCE_SKIP)
         }
     }
 
     private fun updateDisplayedRating(id: String, rating: Double) {
+        if (!sourceStillSelected()) return
         val state = storage.read("local.playback")?.let(::JSONObject) ?: return
         val song = state.optJSONObject("song")?.let(::decodeSong) ?: return
         // A Plex request can finish after the listener has moved to the next track.

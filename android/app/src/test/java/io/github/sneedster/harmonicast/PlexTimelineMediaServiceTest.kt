@@ -78,9 +78,9 @@ class PlexTimelineMediaServiceTest {
         fixture.sync()
         fixture.position = 180_000L
         fixture.playbackState = Player.STATE_ENDED
-        HarmonicastMediaService::class.java.getDeclaredMethod("advance", String::class.java, Boolean::class.javaPrimitiveType).apply {
+        HarmonicastMediaService::class.java.getDeclaredMethod("advance", String::class.java, MixDiscovery::class.java).apply {
             isAccessible = true
-            invoke(fixture.service, "ended", false)
+            invoke(fixture.service, "ended", null)
         }
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue("Plex timeline reporting owns play counting; completion must not mark played again",

@@ -6,6 +6,31 @@ import org.junit.Assert.*
 import kotlin.math.*
 
 class ListeningFeaturesTest {
+    @Test fun rediscoveryReadsPastTheOldFourPagePrefixAndKeepsLocalExclusions() = kotlinx.coroutines.runBlocking {
+        val memory = Memory()
+        val calls = mutableListOf<String>()
+        val http = object : PlexHttp {
+            override suspend fun request(url: String, method: String, headers: Map<String, String>, form: Map<String, String>): String {
+                val query = url.toHttpUrl()
+                assertEquals("0", query.queryParameter("viewCount"))
+                val sort = query.queryParameter("sort")!!
+                calls += sort
+                val id = if (sort == "random") 9876 else 1
+                return """{"MediaContainer":{"totalSize":10000,"Metadata":[
+                  {"type":"track","ratingKey":"$id","title":"Song $id","viewCount":0}
+                ]}}"""
+            }
+        }
+        val source = PersonalPlexSource("token", "https://plex", "machine", "Server", "7", "Music")
+        val client = LocalPlexClient(memory, http)
+        val tracks = client.rediscoveryTracks(source, MixDiscovery.UNPLAYED, pageSize = 1) { it.id != "plex:machine:1" }
+        assertEquals("Song 9876", tracks.single().title)
+        assertEquals(listOf("random"), calls)
+        val fallback = client.rediscoveryTracks(source, MixDiscovery.UNPLAYED, pageSize = 1) { it.id != "plex:machine:9876" }
+        assertEquals("Song 1", fallback.single().title)
+        assertEquals(listOf("random", "random", "viewCount:asc,titleSort:asc"), calls)
+    }
+
     @Test fun artworkPreviewUsesEligibleFavoritesWithoutChangingPlaybackOrConsent() = kotlinx.coroutines.runBlocking {
         val memory = Memory()
         memory.write(mapOf("local.queue" to "[]", "local.jukeboxMixIndex" to "17"))

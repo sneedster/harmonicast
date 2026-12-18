@@ -7,6 +7,11 @@ internal class PlaybackHistory<T>(private val capacity: Int = 100) {
     private val items = mutableListOf<T>()
     private var index = -1
 
+    fun clear() {
+        items.clear()
+        index = -1
+    }
+
     fun record(item: T) {
         // A replay (or a resume of the same item) is not a new history entry.
         if (items.getOrNull(index) == item) return

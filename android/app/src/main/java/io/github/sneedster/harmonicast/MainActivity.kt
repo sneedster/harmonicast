@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.clickable
@@ -106,6 +107,7 @@ class HarmonicastViewModel : ViewModel() {
     var artistDiscovery by mutableStateOf<ArtistDiscovery?>(null); private set
     var artistDiscoveryLoading by mutableStateOf(false); private set
     var artistDiscoveryError by mutableStateOf(""); private set
+    private var artistGeneration = 0
     var isHost by mutableStateOf(false); var isActivePlayer by mutableStateOf(false)
     internal var musicTuning by mutableStateOf(MusicTuning()); private set
     var automaticPlexRatings by mutableStateOf(false); private set
@@ -139,6 +141,7 @@ class HarmonicastViewModel : ViewModel() {
     private var personalToken = ""
     private var personalServerToken = ""
     private var personalServerBase = ""
+    private var serverSelectionGeneration = 0
     var nearbyRoomState by mutableStateOf(NearbyRoomState()); private set
     private var nearbyRoomClient: NearbyRoomClient? = null
     private var nearbyRoomGeneration = 0L
@@ -238,6 +241,12 @@ class HarmonicastViewModel : ViewModel() {
     }
 
     fun beginPersonalSetup(openUrl: (String) -> Unit) {
+        personalAuthJob?.cancel()
+        selectedPlexServer = null
+        plexLibraries = emptyList()
+        plexServers = emptyList()
+        personalPin = null
+        tvAuthorizationUrl = ""
         viewModelScope.launch {
             loading = true
             error = ""
@@ -300,10 +309,30 @@ class HarmonicastViewModel : ViewModel() {
         tvAuthorizationUrl = ""
         personalPin = null
         personalSetupActive = false
+        loading = false
         selectedPlexServer = null
         plexLibraries = emptyList()
         plexServers = emptyList()
         error = ""
+    }
+
+    private fun resetLibraryViews() {
+        searchJob?.cancel()
+        searchGeneration++
+        artistGeneration++
+        artistDiscovery = null
+        artistDiscoveryLoading = false
+        artistDiscoveryError = ""
+        playbackPosition = 0f
+        query = ""
+        results = emptyList()
+        searchAlbums = emptyList()
+        searchLoading = false
+        playlists = emptyList()
+        playlistsLoading = false
+        queue = emptyList()
+        nowPlaying = NowPlaying()
+        automaticMixStatus = ""
     }
 
     fun signOutPersonalPlex() {
@@ -324,14 +353,12 @@ class HarmonicastViewModel : ViewModel() {
         personalServerToken = ""
         personalServerBase = ""
         personalSetupActive = false
+        loading = false
         selectedPlexServer = null
         plexServers = emptyList()
         plexLibraries = emptyList()
         plexSourceLabel = ""
-        playlists = emptyList()
-        queue = emptyList()
-        nowPlaying = NowPlaying()
-        results = emptyList()
+        resetLibraryViews()
         core = harmonicastCore(api)
         ready = false
         error = ""
@@ -445,34 +472,55 @@ class HarmonicastViewModel : ViewModel() {
     }
 
     fun choosePlexServer(server: PlexServer) {
+        val generation = ++serverSelectionGeneration
+        val account = personalToken
+        val token = server.accessToken ?: account
+        fun current() = generation == serverSelectionGeneration && selectedPlexServer == server && account == personalToken
         selectedPlexServer = server
         plexLibraries = emptyList()
+        personalServerToken = ""
+        personalServerBase = ""
+        error = ""
         viewModelScope.launch {
             loading = true
             try {
-                personalServerToken = server.accessToken ?: personalToken
-                personalServerBase = plex.connect(personalServerToken, server)
-                plexLibraries = plex.musicLibraries(personalServerBase, personalServerToken).filterNot {
+                // Never reuse another pending selection's endpoint or access token.
+                val base = plex.connect(token, server)
+                if (!current()) return@launch
+                val libraries = plex.musicLibraries(base, token).filterNot {
                     it.title == "Harmonicast" || it.key == api.storage.read(SharedPlexSetup.libraryStorageKey(server.machineIdentifier))
                 }
-                if (plexLibraries.isEmpty()) error = "This Plex server has no Music libraries."
+                if (!current()) return@launch
+                personalServerToken = token
+                personalServerBase = base
+                plexLibraries = libraries
+                if (libraries.isEmpty()) error = "This Plex server has no Music libraries."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                error = e.message ?: "Could not reach that Plex server"
+                if (current()) error = e.message ?: "Could not reach that Plex server"
             } finally {
-                loading = false
+                if (current()) {
+                    loading = false
+                    if (plexLibraries.isEmpty()) selectedPlexServer = null
+                }
             }
         }
     }
 
     fun selectPlexLibrary(library: PlexLibrary) {
         val server = selectedPlexServer ?: return
+        if (library !in plexLibraries) return
         if (personalSetupActive) {
             AcquisitionRuntime.get(context).invalidateSharedAccess()
             val previous = api.profile.personalSource
             if (previous != null && (
-                    previous.machineIdentifier != server.machineIdentifier || previous.libraryKey != library.key
+                    previous.machineIdentifier != server.machineIdentifier || previous.libraryKey != library.key ||
+                        previous.accountToken != personalToken
                 )) {
+                resetLibraryViews()
                 api.profile.clearPersonalPlaybackState()
+                if (previous.accountToken != personalToken) api.storage.write(mapOf(RecentTrackPlays.KEY to "{}"))
             }
             api.profile.savePersonalSource(PersonalPlexSource(
                 token = personalServerToken,
@@ -588,27 +636,28 @@ class HarmonicastViewModel : ViewModel() {
                 if (tracks.isEmpty()) { error = "This album has no playable tracks"; return@launch }
                 when (action) {
                     PlaylistAction.PLAY, PlaylistAction.SHUFFLE -> {
-                        activeCore.queue.clear()
-                        activeCore.queue.addAll(tracks.map { it.copy(isManual = true) })
-                        nextSong()
+                        activeCore.queue.replace(tracks.map { it.copy(isManual = true) })
+                        if (activeCore === core) startQueuedCollection()
                     }
                     PlaylistAction.NEXT -> activeCore.queue.addAll(tracks.map { it.copy(isManual = true) }, next = true)
                     PlaylistAction.QUEUE -> activeCore.queue.addAll(tracks.map { it.copy(isManual = true) })
                 }
                 showTemporaryNotice("${entry.title} · ${tracks.size} tracks" + if (all.size > tracks.size) " · ${all.size - tracks.size} unavailable skipped" else "")
                 refresh()
-            } catch (e: Exception) { error = e.message ?: "Could not load album" }
+            } catch (e: Exception) { if (activeCore === core) error = e.message ?: "Could not load album" }
         }
     }
 
     fun loadPlaylists() {
         if (playlistsLoading) return
+        val active = core
         viewModelScope.launch {
             playlistsLoading = true
             try {
-                playlists = core.library.playlists()
+                val results = active.library.playlists()
+                if (active === core) playlists = results
             } catch (e: Exception) {
-                error = connectionError(e, "Could not load Plex playlists")
+                if (active === core) error = connectionError(e, "Could not load Plex playlists")
             } finally {
                 playlistsLoading = false
             }
@@ -616,10 +665,12 @@ class HarmonicastViewModel : ViewModel() {
     }
 
     fun loadPlaylist(playlist: PlexPlaylist, action: PlaylistAction) {
+        val active = core
         viewModelScope.launch {
             playlistsLoading = true
             try {
-                var tracks = core.library.playlistTracks(playlist.id)
+                var tracks = active.library.playlistTracks(playlist.id)
+                if (active !== core || !isActivePlayer) return@launch
                 if (action == PlaylistAction.SHUFFLE) tracks = tracks.shuffled()
                 if (tracks.isEmpty()) {
                     error = "${playlist.title} has no playable tracks"
@@ -627,12 +678,11 @@ class HarmonicastViewModel : ViewModel() {
                 }
                 when (action) {
                     PlaylistAction.PLAY, PlaylistAction.SHUFFLE -> {
-                        core.queue.clear()
-                        core.queue.addPlaylist(tracks)
-                        nextSong()
+                        active.queue.replace(tracks.map { it.copy(isManual = true, isPlaylistTrack = true) })
+                        if (active === core) startQueuedCollection()
                     }
-                    PlaylistAction.NEXT -> core.queue.addPlaylist(tracks, next = true)
-                    PlaylistAction.QUEUE -> core.queue.addPlaylist(tracks)
+                    PlaylistAction.NEXT -> active.queue.addPlaylist(tracks, next = true)
+                    PlaylistAction.QUEUE -> active.queue.addPlaylist(tracks)
                 }
                 val skipped = (playlist.trackCount - tracks.size).coerceAtLeast(0)
                 showTemporaryNotice(
@@ -641,7 +691,7 @@ class HarmonicastViewModel : ViewModel() {
                 )
                 refresh()
             } catch (e: Exception) {
-                error = e.message ?: "Could not load playlist"
+                if (active === core) error = e.message ?: "Could not load playlist"
             } finally {
                 playlistsLoading = false
             }
@@ -668,12 +718,14 @@ class HarmonicastViewModel : ViewModel() {
         searchJob = viewModelScope.launch {
             try {
                 kotlinx.coroutines.delay(debounceMillis)
-                val localResults = core.library.searchForBrowsing(term)
-                val albums = core.library.searchAlbums(term)
+                val library = core.library
+                val songs = library.searchForBrowsing(term)
                 if (generation != searchGeneration) return@launch
-                results = localResults
-                searchAlbums = albums
+                results = songs
                 error = ""
+                // A slow or failed artist expansion must not hide successful track hits.
+                val albums = library.searchAlbums(term)
+                if (generation == searchGeneration) searchAlbums = albums
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -685,7 +737,10 @@ class HarmonicastViewModel : ViewModel() {
     }
 
     fun add(song: Song) = coreAction { core.queue.add(song); refresh() }
-    fun remove(song: Song) = coreAction { core.queue.remove(song.id); refresh() }
+    fun remove(index: Int, song: Song) = coreAction {
+        if (!core.queue.removeAt(index, song)) showTemporaryNotice("Queue changed. Select the track again.")
+        refresh()
+    }
     fun vote(up: Boolean) {
         if (isPersonalMode && !canRateTracks) {
             notice = "Connect a personal Plex library to rate tracks"
@@ -808,7 +863,8 @@ class HarmonicastViewModel : ViewModel() {
         val active = core
         coreAction {
             if (active !== core) return@coreAction
-            active.queue.clear(); api.storage.write(mapOf("local.offlinePlayback" to "true")); active.queue.addAll(songs.map { it.copy(isManual = true) }); nextSong(); refresh()
+            active.queue.replace(songs.map { it.copy(isManual = true) }, offline = true)
+            if (active === core) { startQueuedCollection(); refresh() }
         }
     }
     private var adventureBusy = false
@@ -863,17 +919,11 @@ class HarmonicastViewModel : ViewModel() {
         }
     }
 
-    /** Enables Jukebox, populates its random queue, and starts its first song. */
-    internal fun startRediscovery() {
+    fun startRandomPlayback(mode: MixDiscovery = mixDiscovery) {
         if (!isActivePlayer) return
-        coreAction { core.queue.resetAutomaticTail(); startRandomPlayback() }
-    }
-
-    fun startRandomPlayback() {
-        if (!isActivePlayer) return
-        api.storage.write(mapOf("local.offlinePlayback" to "false"))
         context.startService(Intent(context, HarmonicastMediaService::class.java)
-            .setAction(HarmonicastMediaService.START_RANDOM_PLAYBACK_ACTION))
+            .setAction(HarmonicastMediaService.START_RANDOM_PLAYBACK_ACTION)
+            .putExtra(HarmonicastMediaService.EXTRA_MIX_MODE, mode.name))
     }
 
     fun toggle() {
@@ -888,6 +938,11 @@ class HarmonicastViewModel : ViewModel() {
         withPlaybackController { it.seekToPrevious() }
     }
 
+    private fun startQueuedCollection() {
+        if (isActivePlayer) context.startService(Intent(context, HarmonicastMediaService::class.java)
+            .setAction(HarmonicastMediaService.START_COLLECTION_ACTION))
+    }
+
     fun nextSong() {
         if (isActivePlayer) {
             context.startService(
@@ -898,10 +953,15 @@ class HarmonicastViewModel : ViewModel() {
             coreAction { core.playback.skip() }
         }
     }
-    fun playQueued(song: Song) {
+    fun playQueued(song: Song, queueIndex: Int = -1) {
         if (!isActivePlayer) return
+        val active = core
         withPlaybackController {
-            it.setMediaItem(MediaItem.Builder().setMediaId(song.id).build())
+            if (active !== core || !isActivePlayer) return@withPlaybackController
+            val item = MediaItem.Builder().setMediaId(song.id)
+            if (queueIndex >= 0) item.setRequestMetadata(MediaItem.RequestMetadata.Builder()
+                .setExtras(Bundle().apply { putInt(HarmonicastMediaService.EXTRA_QUEUE_INDEX, queueIndex) }).build())
+            it.setMediaItem(item.build())
             it.prepare()
             it.play()
         }
@@ -909,16 +969,21 @@ class HarmonicastViewModel : ViewModel() {
     fun seekTo(seconds: Float) { withPlaybackController { it.seekTo((seconds.coerceAtLeast(0f) * 1_000).toLong()) } }
 
     fun loadArtistDiscovery(song: Song) {
+        val generation = ++artistGeneration
+        val library = core.library
         viewModelScope.launch {
             artistDiscoveryLoading = true
             artistDiscovery = null
             artistDiscoveryError = ""
             try {
-                artistDiscovery = core.library.discovery(song)
+                val result = library.discovery(song)
+                if (generation == artistGeneration) artistDiscovery = result
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                artistDiscoveryError = e.message ?: "Could not load artist discovery"
+                if (generation == artistGeneration) artistDiscoveryError = e.message ?: "Could not load artist discovery"
             } finally {
-                artistDiscoveryLoading = false
+                if (generation == artistGeneration) artistDiscoveryLoading = false
             }
         }
     }
@@ -1756,7 +1821,7 @@ class MainActivity : ComponentActivity() {
             Text("Nothing is playing")
             if (vm.isHost) {
                 Button({ vm.claim() }, enabled = !vm.isActivePlayer, modifier = Modifier.tvFocusFeedback()) { Text("Take control on this device") }
-                Button({ vm.startRandomPlayback() }, enabled = vm.isActivePlayer, modifier = Modifier.tvFocusFeedback()) { Text("Play random music") }
+                Button({ vm.startRandomPlayback(MixDiscovery.SHUFFLE) }, enabled = vm.isActivePlayer, modifier = Modifier.tvFocusFeedback()) { Text("Shuffle library") }
             }
         }
         }
@@ -2022,7 +2087,9 @@ internal fun bluetoothPermissions(advertise: Boolean): Array<String> = when {
                 Text("Add music from your library or search. Automatic picks follow when enabled.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        items(vm.queue, key = { it.id }) { SongRow(vm, it, false) }
+        itemsIndexed(vm.queue, key = { index, song -> "$index:${song.id}" }) { index, song ->
+            SongRow(vm, song, false, index)
+        }
     }
 }
 
@@ -2088,20 +2155,20 @@ internal fun bluetoothPermissions(advertise: Boolean): Array<String> = when {
     }
 }
 
-@Composable internal fun SongRow(vm: HarmonicastViewModel, song: Song, add: Boolean) {
+@Composable internal fun SongRow(vm: HarmonicastViewModel, song: Song, add: Boolean, queueIndex: Int = -1) {
     var focused by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     ListItem(
         colors = ListItemDefaults.colors(containerColor = if (focused) colors.secondaryContainer else colors.surface.copy(alpha = .6f)),
         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp).clip(RoundedCornerShape(16.dp))
             .onFocusChanged { focused = it.hasFocus }
-            .tvFocusFeedback().clickable(enabled = !add && vm.isActivePlayer) { vm.playQueued(song) },
+            .tvFocusFeedback().clickable(enabled = !add && vm.isActivePlayer) { vm.playQueued(song, queueIndex) },
         headlineContent = { Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = { Text("${song.artist}${if (song.addedByEmail.isNotBlank()) " · ${song.addedByEmail}" else ""}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingContent = { Cover(vm, song, 48.dp) },
         trailingContent = {
             if (add) IconButton(onClick = { vm.add(song) }, modifier = Modifier.tvFocusFeedback()) { Icon(Icons.Default.Add, "Add to queue") }
-            else if (vm.isHost) IconButton(onClick = { vm.remove(song) }, modifier = Modifier.tvFocusFeedback()) { Icon(Icons.Default.Delete, "Remove from queue") }
+            else if (vm.isHost) IconButton(onClick = { vm.remove(queueIndex, song) }, modifier = Modifier.tvFocusFeedback()) { Icon(Icons.Default.Delete, "Remove from queue") }
         }
     )
 }

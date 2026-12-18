@@ -284,6 +284,15 @@ class SettingsScreenTest {
         screenshot("short-landscape-examples")
     }
 
+    @Test fun queueRendersRepeatedTracksAsSeparateEntries() {
+        setup(fullShell = true)
+        val repeated = Song("plex:machine:5", "Same track", "Artist", isPlaylistTrack = true)
+        compose.runOnIdle { vm.queue = listOf(repeated, repeated) }
+        compose.onNodeWithText("Queue").performClick()
+        compose.onAllNodesWithText("Same track").assertCountEquals(2)
+        compose.onAllNodesWithContentDescription("Remove from queue").assertCountEquals(2)
+    }
+
     @Test fun roomsShortcutIsSeparateAndSettingsReturnsToOrigin() {
         setup(fullShell = true)
         compose.onNodeWithText("Rooms").performClick()
@@ -295,6 +304,7 @@ class SettingsScreenTest {
         compose.onNodeWithText("Back").performScrollTo().performClick()
         compose.onNodeWithText("Back").performScrollTo().performClick()
         compose.onNodeWithText("Your automatic mix").assertExists()
+        compose.onNodeWithText("Shuffle library").assertExists()
     }
     @Test fun categoryAndExamplesSurviveStateRestoration() {
         setup()

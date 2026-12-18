@@ -198,7 +198,13 @@ private val LocalBrowsePages = staticCompositionLocalOf<MutableMap<String, Colle
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Rediscover your collection", style = MaterialTheme.typography.titleMedium)
-                val mixes = MixDiscovery.entries
+                Button(onClick = { vm.startRandomPlayback(MixDiscovery.SHUFFLE); player() },
+                    enabled = vm.isActivePlayer, modifier = Modifier.fillMaxWidth().tvFocusFeedback()) {
+                    Icon(Icons.Default.Shuffle, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(MixDiscovery.SHUFFLE.title)
+                }
+                val mixes = MixDiscovery.entries.filterNot { it == MixDiscovery.SHUFFLE }
                 mixes.chunked(if (wide) 4 else 2).forEach { row ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         row.forEach { mode ->
@@ -211,12 +217,14 @@ private val LocalBrowsePages = staticCompositionLocalOf<MutableMap<String, Colle
                             FeatureCard(
                                 if (mode == MixDiscovery.STANDARD) "Your automatic mix" else mode.title,
                                 when (mode) {
+                                    MixDiscovery.SHUFFLE -> mode.description
                                     MixDiscovery.STANDARD -> "Favorites and fresh discoveries"
                                     MixDiscovery.FORGOTTEN -> "Old favorites, heard anew"
                                     MixDiscovery.UNDERPLAYED -> "Give overlooked tracks another turn"
                                     MixDiscovery.UNPLAYED -> "Discover what you haven't heard"
                                 },
                                 when (mode) {
+                                    MixDiscovery.SHUFFLE -> Icons.Default.Shuffle
                                     MixDiscovery.STANDARD -> Icons.Default.AutoAwesome
                                     MixDiscovery.FORGOTTEN -> Icons.Default.History
                                     MixDiscovery.UNDERPLAYED -> Icons.Default.Replay
@@ -224,8 +232,7 @@ private val LocalBrowsePages = staticCompositionLocalOf<MutableMap<String, Colle
                                 },
                                 Modifier.weight(1f).aspectRatio(1f), vm.isActivePlayer, artwork,
                             ) {
-                                if (mode == MixDiscovery.STANDARD) vm.startRandomPlayback()
-                                else { vm.selectMixDiscovery(mode); vm.startRediscovery() }
+                                vm.startRandomPlayback(mode)
                                 player()
                             }
                         }
@@ -367,7 +374,13 @@ private val LocalBrowsePages = staticCompositionLocalOf<MutableMap<String, Colle
                     Text("Albums & releases", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     if (parent.summary.isNotBlank()) TextButton(onClick = { biography = true }, modifier = Modifier.tvFocusFeedback()) { Text("About the artist") }
                 }
-            } else DisplayTitle("Your library", Modifier.weight(1f))
+            } else {
+                DisplayTitle("Your library", Modifier.weight(1f))
+                IconButton(onClick = { vm.startRandomPlayback(MixDiscovery.SHUFFLE) },
+                    enabled = vm.isActivePlayer, modifier = Modifier.tvFocusFeedback()) {
+                    Icon(Icons.Default.Shuffle, MixDiscovery.SHUFFLE.title)
+                }
+            }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (parent == null) listOf("Albums", "Artists", "Playlists").forEach { label ->

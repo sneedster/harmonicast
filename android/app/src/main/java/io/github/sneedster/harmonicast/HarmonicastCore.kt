@@ -55,8 +55,14 @@ interface MusicQueue {
         songs.forEach { add(it) }
     }
     suspend fun remove(id: String)
+    /** A stale tap must not remove a different occurrence of the same song. */
+    suspend fun removeAt(index: Int, expected: Song): Boolean = false
     suspend fun clear()
-    suspend fun resetAutomaticTail() = Unit
+    suspend fun replace(songs: List<Song>, offline: Boolean = false) {
+        clear()
+        addAll(songs)
+    }
+    suspend fun resetAutomaticTail(mode: MixDiscovery? = null) = Unit
     suspend fun somewhereDifferent(): Int = 0
     suspend fun radio(): Int
     suspend fun enableAutomaticPlayback()
@@ -67,12 +73,12 @@ interface MusicQueue {
 data class QueueSelection(val song: Song?, val isManual: Boolean = true)
 
 internal suspend fun MusicQueue.addPlaylist(tracks: List<Song>, next: Boolean = false) {
-    addAll(tracks.map { it.copy(isPlaylistTrack = true) }, next)
+    addAll(tracks.map { it.copy(isManual = true, isPlaylistTrack = true, isRadio = false) }, next)
 }
 
 /** Explicit mix starts leave radio/offline mode while preserving manual requests. */
-suspend fun MusicQueue.startAutomaticMix(): QueueSelection {
-    resetAutomaticTail()
+suspend fun MusicQueue.startAutomaticMix(mode: MixDiscovery? = null): QueueSelection {
+    resetAutomaticTail(mode)
     return dequeueWithAutomaticFallback()
 }
 

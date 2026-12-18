@@ -1,6 +1,7 @@
 package io.github.sneedster.harmonicast
 
 import android.content.Context
+import android.os.Bundle
 import android.os.Looper
 import androidx.media3.common.MediaItem
 import androidx.media3.session.MediaBrowser
@@ -23,6 +24,29 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @LooperMode(LooperMode.Mode.PAUSED)
 class AndroidAutoSearchTest {
+    @Test fun forYouOffersSeparateLibraryShuffleAndWeightedMix() = withBrowser { browser, _ ->
+        val actions = await(browser.getChildren("harmonicast:home", 0, 20, null)).value!!
+        assertEquals(listOf("Shuffle library", "Play automatic mix"), actions.map { it.mediaMetadata.title.toString() })
+        assertTrue(actions.all { it.mediaMetadata.isPlayable == true })
+        browser.setMediaItem(MediaItem.Builder().setMediaId(actions.first().mediaId).build())
+        drainUntil { browser.currentMediaItem?.mediaId?.startsWith("plex:machine:") == true }
+        assertTrue(browser.currentMediaItem!!.mediaMetadata.title.toString() in listOf("Alone With You", "Electric", "Fantasy"))
+    }
+
+    @Test fun selectingOneOccurrenceThroughMedia3ConsumesOnlyThatQueueRow() {
+        val repeated = Song("plex:machine:1", "Repeated", "Artist", streamUri = "https://plex.invalid/part/1")
+        val other = Song("plex:machine:2", "Other", "Artist", streamUri = "https://plex.invalid/part/2")
+        withBrowser(listOf(repeated, other, repeated)) { browser, _ ->
+            val request = MediaItem.RequestMetadata.Builder().setExtras(Bundle().apply {
+                putInt(HarmonicastMediaService.EXTRA_QUEUE_INDEX, 2)
+            }).build()
+            browser.setMediaItem(MediaItem.Builder().setMediaId(repeated.id).setRequestMetadata(request).build())
+            drainUntil { browser.currentMediaItem?.mediaMetadata?.title == "Repeated" }
+            val remaining = await(browser.getChildren("harmonicast:queue", 0, 20, null)).value!!
+            assertEquals(listOf(repeated.id, other.id), remaining.map { it.mediaId })
+        }
+    }
+
     @Test fun connectedBrowserCanSearchAndFetchMatchingTracks() = withBrowser { browser, changes ->
         assertTrue(browser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH))
         assertTrue("Search needs permission to fetch the results as well as start the query",
@@ -62,14 +86,16 @@ class AndroidAutoSearchTest {
         assertEquals("plex:machine:1", browser.currentMediaItem!!.mediaId)
     }
 
-    private fun withBrowser(block: (MediaBrowser, MutableList<Pair<String, Int>>) -> Unit) {
+    private fun withBrowser(initial: List<Song> = emptyList(), block: (MediaBrowser, MutableList<Pair<String, Int>>) -> Unit) {
         val context: Context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("harmonicast", Context.MODE_PRIVATE).edit().clear().commit()
         val lifecycle = Robolectric.buildService(HarmonicastMediaService::class.java).create()
         val service = lifecycle.get()
         val storage = object : ProfileStorage {
-            override fun read(key: String): String? = null
-            override fun write(values: Map<String, String>) = Unit
+            private val data = mutableMapOf(ReplayWindow.SETTING_KEY to "0",
+                "local.queue" to org.json.JSONArray(initial.map(::encodeSong)).toString())
+            override fun read(key: String) = data[key]
+            override fun write(values: Map<String, String>) { data.putAll(values) }
         }
         val http = object : PlexHttp {
             override suspend fun request(url: String, method: String, headers: Map<String, String>, form: Map<String, String>): String {
@@ -80,7 +106,8 @@ class AndroidAutoSearchTest {
                             """{"type":"artist","ratingKey":"42","title":"Alina Baraz"}""" else "" else ""
                     return """{"MediaContainer":{"Metadata":[$artists]}}"""
                 }
-                val all = if (uri.getQueryParameter("title") == "alina baraz" || uri.path!!.endsWith("/allLeaves"))
+                val all = if (uri.getQueryParameter("title") == "alina baraz" || uri.path!!.endsWith("/allLeaves") ||
+                    (uri.path!!.endsWith("/all") && uri.getQueryParameter("title") == null && uri.getQueryParameter("sort") == "titleSort:asc"))
                     listOf("Alone With You", "Electric", "Fantasy") else emptyList()
                 val start = uri.getQueryParameter("X-Plex-Container-Start")?.toInt() ?: 0
                 val size = uri.getQueryParameter("X-Plex-Container-Size")?.toInt() ?: 40

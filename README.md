@@ -9,15 +9,21 @@ Download the signed APK from the [latest release](https://github.com/sneedster/h
 Install over the existing signed app to retain personal-mode settings and data.
 Choose **Sign in with Plex**, then your server and Music library. TV setup shows
 a QR code for Plex sign-in on your phone. Shared libraries support listening.
-The current development build also supports shared-library room hosting and paired
-native playback; Plex rating/history writes still require server owner access.
+Shared-library users can host rooms, pair a playback device and rate tracks
+under their own account. Harmonicast only reports playback history to Plex for
+server owners. Automatic ratings require a separate opt-in.
+
+Starting in v1.1.32, choose **Shuffle library** on Home for a random pass through
+your selected Plex music library. **Your automatic mix** still favors rated music
+by default. See the [logic audit](docs/LOGIC_AUDIT_2026-12-18.md) for the comparison
+and remaining device checks.
 
 ## Features
 
 - Nocturne browsing/player UI with persistent Nocturne, Aurora, and Ember palettes.
 - Albums, singles, EPs, artists, biographies, live search, and paged Plex playlists.
 - Voice input through Android speech recognition and remote-friendly TV focus.
-- Request-first queues, configurable automatic mix, adaptive ratings, and Track Radio.
+- Whole-library shuffle, request-first queues, configurable automatic mix, adaptive ratings, and Artist Radio.
 - Android Auto library browsing, artwork grids, playback, thumbs up/down, and track ratings (controls may appear under More).
 - Temporary nearby rooms, requests/votes, and bundled browser guest/display pages.
 - Owner-controlled native room playback transfer and take-back.
@@ -28,13 +34,13 @@ native playback; Plex rating/history writes still require server owner access.
 
 Rooms are for nearby guests. Native transfer needs a reachable local Wi-Fi/Ethernet
 network. Internet guest control is outside scope. Active Android Auto projection
-retains playback authority until disconnected. Track Radio depends on Plex support.
+retains playback authority until disconnected. Artist Radio depends on Plex support.
 
 ## Settings and music tuning
 
-Settings has nine categories: **Appearance**, **Playback**, **Equalizer**, **Automatic mix**,
-**Track Radio**, **Automatic ratings**, **Music acquisition**, **Plex account**, and **About & updates**. Phones open a page
-per category; larger displays keep the category list beside the selected page.
+Settings includes **Appearance**, **Playback**, **Equalizer**, **Automatic mix**,
+**Artist Radio**, **Automatic ratings**, **Music acquisition**, **Plex account**, and **About & updates**. Phones open a page
+per category. Larger displays keep the category list beside the selected page.
 The mini-player remains available.
 
 ### 10-band equalizer
@@ -78,20 +84,24 @@ For a screen without a camera, choose **Open room display** on the host. Connect
 the other device to the same Wi-Fi, type the short local address shown in its
 browser, and enter the four-digit display code. QR scanning remains optional.
 
-### Automatic mix
+### Shuffle library and automatic mix
 
-**Automatic mix** sets the rated/unrated balance and preference for higher ratings.
-Selection-strength changes apply to new automatic batches.
+Choose **Shuffle library** on Home, the shuffle icon in Your library, or **For you → Shuffle library** in Android Auto. This draws from the whole selected Plex music library. Every track position gets one turn in a randomized pass. Ratings, play counts and album preferences do not affect the order. Unavailable tracks, recent plays, the current song and queued tracks are skipped. Existing requests play first.
+
+Choose **Your automatic mix** on Home to return to weighted picks. By default, eight slots in ten favor rated songs. **Settings → Automatic mix** controls that balance and how strongly to favor higher ratings. Equalizing the weights alone keeps the rated/unrated split. Choosing a different Home mix exits the previous discovery filter.
+
+For saved files only, use **Downloads → Shuffle**. It stops when those files run out.
 
 **Avoid recent repeats** defaults to **1 week**. Available options are Off, 1 day,
 3 days, 1 week, 2 weeks, and 30 days.
 
-- **Play and skip history:** Automatic tracks are excluded using the newer of Plex
+- Automatic tracks are excluded using the newer of Plex
   last-played time and local play/skip history, including tracks already queued
   when they come up. Skips count even with automatic ratings off.
-- **Explicit selections:** Explicit requests, Track Radio, and Previous remain available.
-- **No eligible tracks:** The mix stops instead of relaxing the repeat-avoidance window.
-- **Other devices and apps:** Skips are only known when Plex records them.
+- Explicit requests, Artist Radio, and Previous remain available.
+- If a batch is empty, the mix stops and keeps the repeat window in effect. When
+  shuffle has more positions to check, a second tap continues the search.
+- Skips on other devices and apps are only known when Plex records them.
 
 ### Automatic ratings
 

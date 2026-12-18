@@ -54,10 +54,8 @@ class RoomAcquisitionServiceTest {
         }
         HarmonicastMediaService.roomShareState.value = RoomShareState()
         try {
-            HarmonicastMediaService::class.java.getDeclaredMethod("startVerifiedGuestRoom", PlexRoomAccessGuard::class.java).apply {
-                isAccessible = true
-                invoke(service, guard)
-            }
+            // Let the OS pick a free port even when another service uses the app's port.
+            service.startVerifiedGuestRoom(guard, requestedPort = 0)
             shadowOf(Looper.getMainLooper()).idle()
             block(coordinator)
         } finally {

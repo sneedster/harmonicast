@@ -16,7 +16,7 @@ class PrivateTrackRepairNetworkTest {
     private fun exercise(redirect: Boolean): Int {
         val count = AtomicInteger()
         ServerSocket(0).use { server ->
-            server.soTimeout = 600
+            // Wait for a real client outcome instead of racing cold client startup.
             val worker = thread {
                 while (!server.isClosed) {
                     val socket = try { server.accept() } catch (_: Exception) { break }
@@ -41,7 +41,9 @@ class PrivateTrackRepairNetworkTest {
             val result = runBlocking { runCatching {
                 OkHttpPlexHttp().request("http://127.0.0.1:${server.localPort}/library/metadata/42", "DELETE")
             } }
+            server.close()
             worker.join(3000)
+            assertFalse("Test server did not shut down", worker.isAlive)
             assertTrue(result.isFailure)
         }
         return count.get()

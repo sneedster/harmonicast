@@ -72,6 +72,7 @@ class HomeProfileStore(private val storage: ProfileStorage) {
         "local.playbackHistory" to "[]",
         "local.automaticMixStatus" to "",
         "local.jukeboxMixIndex" to "",
+        ShuffleDeck.KEY to "",
     ))
     fun clearPersonalSource() {
         storage.write(mapOf(
@@ -95,6 +96,7 @@ class HomeProfileStore(private val storage: ProfileStorage) {
             "local.radioRecent" to "[]",
             "local.automaticMixStatus" to "",
             "local.jukeboxMixIndex" to "",
+            ShuffleDeck.KEY to "",
         ))
     }
 

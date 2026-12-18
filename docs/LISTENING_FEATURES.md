@@ -1,4 +1,19 @@
-# Listening features — v1.1.21
+# Listening features
+
+## Whole-library shuffle and queue controls in v1.1.32
+
+- **Shuffle library** draws a randomized order across the selected Plex library.
+  It keeps your repeat window, skips unavailable tracks and preserves requests.
+  For every track to be eligible regardless of recent plays, set **Avoid recent
+  repeats** to **Off**. This also affects weighted automatic mixes.
+- A fresh **Your automatic mix** action restores the weighted mix after any of
+  the discovery modes. Starting shuffle leaves the saved rating balance intact.
+- **Downloads → Shuffle** plays saved downloads once in random order.
+- Selecting or deleting a repeated queue row in the app affects that occurrence. Albums
+  and playlists added to the queue go ahead of automatic picks. **Play next**
+  puts the selected collection first.
+
+## Listening features introduced in v1.1.21
 
 - **Settings > Automatic mix:** built-in and named mix presets; forgotten favorites
   (rating at least 7, known play at least 90 days ago), underplayed tracks (1–3 Plex

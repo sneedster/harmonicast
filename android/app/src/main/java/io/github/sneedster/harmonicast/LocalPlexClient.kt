@@ -443,7 +443,13 @@ class LocalPlexClient(
         return PlexJukeboxPools(rated, unrated, fallback)
     }
 
-    internal suspend fun rediscoveryTracks(source: PersonalPlexSource, mode: MixDiscovery, pages: Int = 4, pageSize: Int = 100): List<Song> {
+    internal suspend fun rediscoveryTracks(
+        source: PersonalPlexSource,
+        mode: MixDiscovery,
+        pages: Int = 4,
+        pageSize: Int = 100,
+        eligible: (Song) -> Boolean = { true },
+    ): List<Song> {
         val size = pageSize.coerceIn(1, 100)
         val sort = if (mode == MixDiscovery.UNDERPLAYED || mode == MixDiscovery.UNPLAYED) "viewCount:asc,titleSort:asc" else "lastViewedAt:asc,titleSort:asc"
         val filter = when (mode) {
@@ -452,14 +458,26 @@ class LocalPlexClient(
             MixDiscovery.UNDERPLAYED -> "&viewCount%3E%3E=0&viewCount%3C%3C=4"
             else -> ""
         }
-        val found = mutableListOf<Song>()
-        for (page in 0 until pages.coerceIn(1, 4)) {
+        val base = "/library/sections/${source.libraryKey}/all?type=10&X-Plex-Container-Size=$size$filter"
+        // A fixed prefix of the oldest 400 tracks starves large Never played and
+        // Underplayed pools. Ask for a fresh sample of the entire filtered set.
+        val sample = serverContainer(source.baseUrl, source.token, "$base&sort=random&X-Plex-Container-Start=0")
+        val found = songs(source, sample).filter(eligible).associateByTo(linkedMapOf(), Song::id)
+        val raw = metadataArray(sample).size
+        val total = sample.optInt("totalSize", if (raw < size) raw else Int.MAX_VALUE)
+        if (raw >= total || found.size >= minOf(50, size)) return found.values.toList()
+        // The server cannot see local skips or the precise rediscovery cutoff.
+        // Recover eligible older rows if the sample was mostly filtered out.
+        var offset = 0
+        for (page in 1 until pages.coerceIn(1, 4)) {
             val container = serverContainer(source.baseUrl, source.token,
-                "/library/sections/${source.libraryKey}/all?type=10&sort=${encodePlex(sort)}&X-Plex-Container-Start=${page * size}&X-Plex-Container-Size=$size$filter")
-            val batch = songs(source, container); found += batch
-            if (metadataArray(container).size < size) break
+                "$base&sort=${encodePlex(sort)}&X-Plex-Container-Start=$offset")
+            val count = metadataArray(container).size
+            songs(source, container).filter(eligible).forEach { found[it.id] = it }
+            offset += count
+            if (found.size >= minOf(50, size) || count == 0 || offset >= container.optInt("totalSize", total)) break
         }
-        return found.distinctBy { it.id }
+        return found.values.toList()
     }
 
     /** Artwork-only fallback when a new collection has no 90-day rediscovery history yet. */
@@ -656,7 +674,7 @@ class LocalPlexClient(
     private fun songs(source: PersonalPlexSource, container: JSONObject) =
         metadataArray(container).mapNotNull { mapSong(source, it) }
 
-    private fun mapSong(source: PersonalPlexSource, item: JSONObject): Song? {
+    internal fun mapSong(source: PersonalPlexSource, item: JSONObject): Song? {
         if (item.opt("type") != "track" && item.opt("type") != 10) return null
         val key = item.optString("ratingKey")
         val title = item.optString("title")

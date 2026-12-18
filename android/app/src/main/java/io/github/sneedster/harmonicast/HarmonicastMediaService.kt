@@ -77,6 +77,7 @@ class HarmonicastMediaService : MediaLibraryService() {
         }
     }
     private var queueCacheJob: kotlinx.coroutines.Job? = null
+    private var restoreJob: kotlinx.coroutines.Job? = null
     private var queueRefillJob: kotlinx.coroutines.Job? = null
     private var positionSaveJob: kotlinx.coroutines.Job? = null
     private var plexTimelineTracker = PlexTimelineTracker()
@@ -117,6 +118,9 @@ class HarmonicastMediaService : MediaLibraryService() {
 
     companion object {
         private const val ROOT_ID = "harmonicast:root"
+        private const val SHUFFLE_LIBRARY_ID = "harmonicast:shuffle-library"
+        const val EXTRA_QUEUE_INDEX = "queueIndex"
+        const val EXTRA_MIX_MODE = "mixMode"
         private const val PLAY_RANDOM_ID = "harmonicast:play-random"
         private const val QUEUE_ID = "harmonicast:queue"
         private const val HOME_ID = "harmonicast:home"
@@ -132,6 +136,7 @@ class HarmonicastMediaService : MediaLibraryService() {
         private const val COMMAND_CLEAR_QUEUE = "io.github.sneedster.harmonicast.CLEAR_QUEUE"
         const val CLAIM_PLAYBACK_ACTION = "io.github.sneedster.harmonicast.CLAIM_PLAYBACK"
         const val START_RANDOM_PLAYBACK_ACTION = "io.github.sneedster.harmonicast.START_RANDOM_PLAYBACK"
+        const val START_COLLECTION_ACTION = "io.github.sneedster.harmonicast.START_COLLECTION"
         const val SKIP_PLAYBACK_ACTION = "io.github.sneedster.harmonicast.SKIP_PLAYBACK"
         const val CACHE_SETTINGS_ACTION = "io.github.sneedster.harmonicast.CACHE_SETTINGS"
         const val RELOAD_PROFILE_ACTION = "io.github.sneedster.harmonicast.RELOAD_PROFILE"
@@ -389,7 +394,7 @@ class HarmonicastMediaService : MediaLibraryService() {
                     val items = listOf(
                         MediaItem.Builder().setMediaId(HOME_ID).setMediaMetadata(
                             MediaMetadata.Builder().setTitle("For you").setDisplayTitle("For you")
-                                .setSubtitle("Your automatic mix").setIsPlayable(false).setIsBrowsable(true)
+                                .setSubtitle("Shuffle library and automatic mix").setIsPlayable(false).setIsBrowsable(true)
                                 .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).build()
                         ).build(),
                         MediaItem.Builder().setMediaId(QUEUE_ID).setMediaMetadata(
@@ -411,8 +416,9 @@ class HarmonicastMediaService : MediaLibraryService() {
                     return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(items + libraryRoot), params))
                 }
                 if (parentId == HOME_ID) {
-                    val item = playlistActionItem(PLAY_RANDOM_ID, "Play automatic mix")
-                    return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(item), params))
+                    val actions = listOf(playlistActionItem(SHUFFLE_LIBRARY_ID, MixDiscovery.SHUFFLE.title),
+                        playlistActionItem(PLAY_RANDOM_ID, "Play automatic mix"))
+                    return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(actions), params))
                 }
                 if (AutoLibraryBrowser.handles(parentId)) {
                     return scope.future {
@@ -567,24 +573,43 @@ class HarmonicastMediaService : MediaLibraryService() {
                 startIndex: Int,
                 startPositionMs: Long,
             ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-                if (mediaItems.size == 1 && mediaItems[0].mediaId == PLAY_RANDOM_ID) {
+                val actionId = mediaItems.singleOrNull()?.mediaId.orEmpty()
+                val queueIndex = mediaItems.singleOrNull()?.requestMetadata?.extras?.getInt(EXTRA_QUEUE_INDEX, -1) ?: -1
+                if (queueIndex >= 0 || actionId == PLAY_RANDOM_ID || actionId == SHUFFLE_LIBRARY_ID ||
+                    actionId.startsWith(PLAY_PLAYLIST_PREFIX) || actionId.startsWith(SHUFFLE_PLAYLIST_PREFIX)) {
+                    restoreJob?.cancel()
+                }
+                if (queueIndex >= 0) return scope.future {
+                    val active = core
+                    val song = requireNotNull(active.queue.songs().getOrNull(queueIndex)?.takeIf { it.id == actionId }) {
+                        "Queue changed. Select the track again."
+                    }
+                    val item = createMediaItem(active.library.refreshLegacyArtist(song))
+                    check(active === core && active.queue.removeAt(queueIndex, song)) { "Queue changed" }
+                    playbackHistory.discardForward()
+                    currentIsAuto.set(false)
+                    MediaSession.MediaItemsWithStartPosition(listOf(item), 0, 0)
+                }
+                if (actionId == PLAY_RANDOM_ID || actionId == SHUFFLE_LIBRARY_ID) {
                     return scope.future {
                         playbackHistory.discardForward()
                         player.currentMediaItem?.let { RecentTrackPlays(api.storage).record(it.mediaId, System.currentTimeMillis()) }
-                        val item = dequeueRandomItem(startMix = true)
+                        val item = dequeueRandomItem(if (actionId == SHUFFLE_LIBRARY_ID) MixDiscovery.SHUFFLE else MixDiscovery.STANDARD)
                         MediaSession.MediaItemsWithStartPosition(item?.let(::listOf) ?: emptyList(), 0, 0)
                     }
                 }
-                val actionId = mediaItems.singleOrNull()?.mediaId.orEmpty()
                 if (actionId.startsWith(PLAY_PLAYLIST_PREFIX) || actionId.startsWith(SHUFFLE_PLAYLIST_PREFIX)) {
                     return scope.future {
                         val prefix = if (actionId.startsWith(SHUFFLE_PLAYLIST_PREFIX)) SHUFFLE_PLAYLIST_PREFIX else PLAY_PLAYLIST_PREFIX
                         val playlistId = java.net.URLDecoder.decode(actionId.removePrefix(prefix), "UTF-8")
-                        var tracks = core.library.playlistTracks(playlistId)
+                        val active = core
+                        var tracks = active.library.playlistTracks(playlistId)
+                        check(active === core && tracks.isNotEmpty()) { "No playable tracks in this playlist" }
                         if (prefix == SHUFFLE_PLAYLIST_PREFIX) tracks = tracks.shuffled()
-                        core.queue.clear()
-                        core.queue.addPlaylist(tracks)
-                        val selection = core.queue.dequeue()
+                        playbackHistory.discardForward()
+                        active.queue.replace(tracks.map { it.copy(isManual = true, isPlaylistTrack = true) })
+                        check(active === core) { "Plex library changed" }
+                        val selection = active.queue.dequeue()
                         currentIsAuto.set(false)
                         val item = selection.song?.let(::createMediaItem)
                         MediaSession.MediaItemsWithStartPosition(item?.let(::listOf) ?: emptyList(), 0, 0)
@@ -737,7 +762,18 @@ class HarmonicastMediaService : MediaLibraryService() {
                 }
             }
             TAKE_BACK_PLAYBACK_ACTION -> scope.launch { takeBackNativePlayback(true) }
-            START_RANDOM_PLAYBACK_ACTION -> { playbackHistory.discardForward(); advance("skip", startMix = true) }
+            START_RANDOM_PLAYBACK_ACTION -> {
+                restoreJob?.cancel()
+                val requested = intent.getStringExtra(EXTRA_MIX_MODE)
+                val mode = MixDiscovery.entries.firstOrNull { it.name == requested } ?: MixPresetStore(api.storage).discovery
+                playbackHistory.discardForward()
+                advance("skip", startMix = mode)
+            }
+            START_COLLECTION_ACTION -> {
+                restoreJob?.cancel()
+                playbackHistory.discardForward()
+                advance("skip")
+            }
             SKIP_PLAYBACK_ACTION -> advance("skip")
             CACHE_SETTINGS_ACTION -> {
                 api.profile.personalSource?.let { api.offline?.resetCacheWork(it) }
@@ -896,12 +932,13 @@ class HarmonicastMediaService : MediaLibraryService() {
         }
     }
 
-    private fun startVerifiedGuestRoom(guard: PlexRoomAccessGuard) {
+    internal fun startVerifiedGuestRoom(guard: PlexRoomAccessGuard, requestedPort: Int = DEFAULT_GUEST_ROOM_PORT) {
         if (!guard.permitsRequests()) return
         try {
             val gateway = GuestRoomGateway(
                 this,
                 core,
+                requestedPort = requestedPort,
                 bindAddress = runCatching { NativePlaybackProtocol.localAddress(this) }.getOrDefault("127.0.0.1"),
                 displayToggle = {
                     scope.launch {
@@ -1027,6 +1064,7 @@ class HarmonicastMediaService : MediaLibraryService() {
     }
 
     private fun reloadProfile() {
+        restoreJob?.cancel()
         autoSearches.values.forEach { it.clear() }
         autoSearches.clear()
         reportPlexPlaybackState(PlexPlaybackState.STOPPED)
@@ -1039,10 +1077,13 @@ class HarmonicastMediaService : MediaLibraryService() {
         webSocketReconnectJob = null
         webSocket?.close()
         webSocket = null
-        api = AppStorage(getSharedPreferences("harmonicast", Context.MODE_PRIVATE), this)
-        core = harmonicastCore(api)
+        // Stop notifications still describe the old item and must use its original core.
         player.stop()
         player.clearMediaItems()
+        api = AppStorage(getSharedPreferences("harmonicast", Context.MODE_PRIVATE), this)
+        core = harmonicastCore(api)
+        playbackHistory.clear()
+        currentIsAuto.set(false)
         previousMediaItem = null
         connectWebSocket()
         refreshAndroidAutoQueue(refreshBrowser = true)
@@ -1281,9 +1322,11 @@ class HarmonicastMediaService : MediaLibraryService() {
         val album = item.mediaMetadata.albumTitle?.toString() ?: ""
         val coverArt = item.mediaMetadata.extras?.getString("harmonicast.coverArt").orEmpty()
         val isAuto = currentIsAuto.get()
+        val active = core
         scope.launch {
             try {
-                core.playback.publish(Song(songId, title, artist, album, coverArt = coverArt,
+                if (active !== core) return@launch
+                active.playback.publish(Song(songId, title, artist, album, coverArt = coverArt,
                     artworkUri = MediaArtworkProvider.source(this@HarmonicastMediaService, item.mediaMetadata.artworkUri)), isPlaying, isAuto)
             } catch (e: Exception) {
                 Log.e("HarmonicastMedia", "Failed to sync play state", e)
@@ -1396,10 +1439,11 @@ class HarmonicastMediaService : MediaLibraryService() {
         }
     }
 
-    private fun advance(reason: String, startMix: Boolean = false) {
+    private fun advance(reason: String, startMix: MixDiscovery? = null) {
         scope.launch {
             if (changingTrack) return@launch
             changingTrack = true
+            val active = core
             try {
                 reportPlexPlaybackState(PlexPlaybackState.STOPPED)
                 val currentMediaItem = player.currentMediaItem
@@ -1415,19 +1459,22 @@ class HarmonicastMediaService : MediaLibraryService() {
                     }
                 }
 
+                if (active !== core) return@launch
                 val replay = playbackHistory.next()
                 if (replay != null) {
                     playHistoryItem(replay, playWhenReady = true)
                     return@launch
                 }
 
-                val response = if (startMix) core.queue.startAutomaticMix() else core.queue.dequeueWithAutomaticFallback()
+                val response = if (startMix != null) active.queue.startAutomaticMix(startMix) else active.queue.dequeueWithAutomaticFallback()
+                if (active !== core) return@launch
                 val song = response.song
                 if (song != null) {
                     val mediaItem = createMediaItem(song)
                     val isAuto = !response.isManual
                     currentIsAuto.set(isAuto)
-                    core.playback.publish(song, isPlaying = true, isAutoQueue = isAuto)
+                    active.playback.publish(song, isPlaying = true, isAutoQueue = isAuto)
+                    if (active !== core) return@launch
                     // Keep the Media3 timeline to one current item. Its
                     // legacy Android Auto Queue screen otherwise jumps to the
                     // active item whenever Media3 republishes playback state.
@@ -1469,11 +1516,15 @@ class HarmonicastMediaService : MediaLibraryService() {
     }
 
     /** Enables the shared auto queue and returns its next playable track. */
-    private suspend fun dequeueRandomItem(startMix: Boolean = false): MediaItem? = try {
-        val response = if (startMix) core.queue.startAutomaticMix() else core.queue.dequeueWithAutomaticFallback()
-        val next = response.song ?: return null
-        currentIsAuto.set(!response.isManual)
-        createMediaItem(next)
+    private suspend fun dequeueRandomItem(startMix: MixDiscovery? = null): MediaItem? = try {
+        val active = core
+        val response = if (startMix != null) active.queue.startAutomaticMix(startMix) else active.queue.dequeueWithAutomaticFallback()
+        response.song?.takeIf { active === core }?.let { next ->
+            currentIsAuto.set(!response.isManual)
+            createMediaItem(next)
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
     } catch (e: Exception) {
         Log.e("HarmonicastMedia", "Failed to start random playback", e)
         null
@@ -1482,7 +1533,8 @@ class HarmonicastMediaService : MediaLibraryService() {
     /** Restore the persisted personal track, or start the weighted mix when none exists. */
     private fun restorePersonalPlaybackIfIdle() {
         if (api.profile.mode != HomeMode.PERSONAL_PLEX) return
-        scope.launch {
+        restoreJob?.cancel()
+        restoreJob = scope.launch {
             try {
                 if (player.currentMediaItem != null) return@launch
                 val state = core.playback.snapshot()
@@ -1493,6 +1545,7 @@ class HarmonicastMediaService : MediaLibraryService() {
                     } else {
                         core.library.track(savedSong.id)
                     }
+                    if (!isActive || player.currentMediaItem != null) return@launch
                     if (playable != null) {
                         currentIsAuto.set(state.isAutoQueue)
                         player.setMediaItem(createMediaItem(playable), (state.positionSeconds * 1_000).toLong())
@@ -1503,6 +1556,7 @@ class HarmonicastMediaService : MediaLibraryService() {
                     }
                 }
                 val response = core.queue.dequeueWithAutomaticFallback()
+                if (!isActive || player.currentMediaItem != null) return@launch
                 val song = response.song ?: return@launch
                 val isAuto = !response.isManual
                 currentIsAuto.set(isAuto)
@@ -1511,6 +1565,8 @@ class HarmonicastMediaService : MediaLibraryService() {
                 player.prepare()
                 player.play()
                 Log.d("HarmonicastMedia", "Started personal automatic queue")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("HarmonicastMedia", "Could not start personal automatic queue", e)
             }

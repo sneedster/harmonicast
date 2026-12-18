@@ -452,6 +452,27 @@ continue to use the same ViewModel actions and authenticated MediaController.
 
 ## Listening features and demoscene backgrounds
 
+Home and the library toolbar expose a separate whole-library shuffle. Android Auto
+offers shuffle and the weighted mix under For you. An explicit mix start carries
+the mode through the service and commits it with the queue reset, retaining
+manual entries. Settings and saved presets continue to affect future batches.
+
+Shuffle uses Fisher–Yates on numeric positions in the selected section's
+title-sorted track listing. A saved size, seed and cursor reproduce the order
+after process death. The queue and cursor commit together. A changed size starts
+a fresh pass. An edit that keeps the size but changes sort order can move tracks
+across the cursor. Clearing or replacing queued picks does not rewind them.
+Replay history, the current track and queue membership still apply. Positions
+refer to Plex entries, so distinct editions of the same recording can both appear.
+
+Only requested rows are fetched for large libraries, at most four at once.
+A rolling refill uses its next position to check the size. Small collections
+(up to 100 rows) can be checked as a single batch. A large, heavily excluded
+collection has a finite scan budget per refill. An empty partial scan tells the
+listener they can continue with another shuffle. Neither a transport failure
+nor a stale response should advance the cursor. Source changes and sign-out
+clear the saved order.
+
 Home offers automatic mix and the three rediscovery modes in matching square
 cards: two columns on phones and four on wide screens. Artist Radio starts from
 Now Playing, where its current-song context is visible; it has no Home panel.
@@ -472,8 +493,9 @@ Home's rediscovery actions preserve manual requests while replacing the automati
 tail and ending the previous radio session. Bounded candidate reads respect the
 repeat window and report an empty mix rather than silently broadening it. Plex
 re-randomizes `sort=random` for every request, so each random read is a bounded
-sample rather than a page of a stable shuffle. Oldest-first fallback reads use
-stable pages. Automatic batches
+sample. Rediscovery also starts with a fresh filtered sample so tracks beyond
+the first 400 rows can appear. Oldest-first fallback reads use stable pages.
+Weighted automatic batches
 prefer albums absent from the current song, upcoming queue, and new selections,
 including single-track rolling-cache top-ups. The picker checks all eligible
 pools before repeating an album, trying fallback tracks in the requested rating

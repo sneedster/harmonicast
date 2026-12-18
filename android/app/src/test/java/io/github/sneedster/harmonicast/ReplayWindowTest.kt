@@ -198,6 +198,48 @@ class ReplayWindowTest {
         assertTrue(RecentTrackPlays(storage).snapshot(now).isEmpty())
     }
 
+    @Test fun signOutWhileMetadataIsLoadingCannotRepopulateQueueHistoryOrPlayback() = runBlocking {
+        val storage = Storage()
+        val profile = HomeProfileStore(storage)
+        profile.savePersonalSource(source)
+        val http = object : PlexHttp {
+            override suspend fun request(url: String, method: String, headers: Map<String, String>, form: Map<String, String>): String {
+                profile.clearPersonalSource()
+                return container(metadata())
+            }
+        }
+        val core = LocalHarmonicastCore(source, storage, LocalPlexClient(storage, http)) { now }
+        core.playback.publish(song().copy(streamUri = null), true, false)
+        core.playback.recordEvent(song(), "skip", 0.2)
+        core.playback.savePosition(8.0)
+        core.queue.replace(listOf(song()))
+        assertEquals("", storage.read("local.playback"))
+        assertEquals("[]", storage.read("local.playbackHistory"))
+        assertEquals("[]", storage.read("local.queue"))
+        assertTrue(RecentTrackPlays(storage).snapshot(now).isEmpty())
+    }
+
+    @Test fun signOutDuringAutomaticRatingDoesNotRestoreHistoryOrRateTheOldAccount() = runBlocking {
+        val storage = Storage()
+        val profile = HomeProfileStore(storage)
+        profile.savePersonalSource(source)
+        AutomaticPlexRatings(storage).enabled = true
+        var reads = 0
+        val http = object : PlexHttp {
+            override suspend fun request(url: String, method: String, headers: Map<String, String>, form: Map<String, String>): String {
+                assertTrue(url.contains("/library/metadata/1"))
+                reads++
+                profile.clearPersonalSource()
+                return container(metadata())
+            }
+        }
+        val core = LocalHarmonicastCore(source, storage, LocalPlexClient(storage, http)) { now }
+        core.playback.recordEvent(song(), "complete", 1.0)
+        assertEquals(1, reads)
+        assertEquals("[]", storage.read("local.playbackHistory"))
+        assertTrue(RecentTrackPlays(storage).snapshot(now).isEmpty())
+    }
+
     @Test fun signingOutClearsReplayHistoryButKeepsWindowPreference() {
         val storage = Storage()
         RecentTrackPlays(storage).record(song().id, now)

@@ -20,7 +20,8 @@ class AcquisitionNetworkTest {
     private fun exercise(method: String, drops: Int, status: Int = 200): Pair<Result<JSONObject>, Int> {
         val count = AtomicInteger()
         ServerSocket(0).use { server ->
-            server.soTimeout = 1000
+            // A cold Robolectric/OkHttp start can take longer than a second.
+            // Keep accepting until the client actually finishes, then wake accept().
             val worker = thread {
                 while (!server.isClosed) {
                     val socket = try { server.accept() } catch (_: Exception) { break }
@@ -46,7 +47,9 @@ class AcquisitionNetworkTest {
             val result = runBlocking { runCatching {
                 AcquisitionNetwork().call("http://127.0.0.1:${server.localPort}/test", method, emptyMap(), if (method == "POST") JSONObject() else null)
             } }
+            server.close()
             worker.join(3000)
+            assertFalse("Test server did not shut down", worker.isAlive)
             return result to count.get()
         }
     }

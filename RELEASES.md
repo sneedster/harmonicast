@@ -1,5 +1,31 @@
 # Releases
 
+## v1.1.32 — whole-library shuffle
+
+Version code **97**.
+
+- Choose **Shuffle library** on Home, in Your library or under **For you** in
+  Android Auto. Every position in the selected Plex library gets a turn in
+  random order. Manual requests still play first. Unavailable tracks, recent
+  plays, the current song and queued tracks are skipped.
+- Use **Your automatic mix** to return to the saved rating balance. It now clears
+  previous discovery filters. Discovery mixes sample beyond the first few pages.
+- Select or remove a specific occurrence of a repeated song in Up next. Queued
+  albums and playlists play before automatic picks. Switching libraries clears
+  old navigation history and discards late search and playlist results.
+- Use **Downloads → Shuffle** for a single pass through saved tracks.
+
+**Avoid recent repeats** still defaults to one week. Set it to **Off** to
+include recently played tracks in shuffle. This also affects automatic mixes.
+See the [logic audit](docs/LOGIC_AUDIT_2026-12-18.md) for the comparison,
+test coverage and phone checks.
+
+All 476 Android tests passed. Debug lint reported zero errors and 39 warnings.
+Debug and signed release assembly, release vital lint, the package identity
+and the signing certificate check against v1.1.31 passed. A read-only Plex
+sample returned 100 distinct tracks. Phone installation, listening and
+physical Android Auto controls still need device testing.
+
 ## v1.1.31 — playlist requests and shared SoulSync
 
 Version code: **96**.

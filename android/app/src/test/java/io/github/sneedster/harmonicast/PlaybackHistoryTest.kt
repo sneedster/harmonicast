@@ -5,6 +5,16 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PlaybackHistoryTest {
+    @Test fun profileResetForgetsPreviousAndForwardTracks() {
+        val history = PlaybackHistory<String>()
+        listOf("A", "B", "C").forEach(history::record)
+        assertEquals("B", history.previous(0))
+        history.clear()
+        assertNull(history.next())
+        history.record("New account")
+        assertNull(history.previous(0))
+    }
+
     @Test fun backThenForwardPreservesThePlayedOrder() {
         val history = PlaybackHistory<String>()
         listOf("A", "B", "C").forEach(history::record)

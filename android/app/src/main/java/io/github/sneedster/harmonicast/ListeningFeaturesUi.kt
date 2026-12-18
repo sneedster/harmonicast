@@ -38,7 +38,7 @@ import kotlinx.coroutines.launch
         }
         SettingsDescription(mode.description)
     }
-    SettingsDescription("Uses bounded library candidates and respects your repeat window. Applies to the next automatic batch; queued requests stay in place. Start your mix after clearing Artist Radio to switch from radio.")
+    SettingsDescription("Changes apply to the next automatic batch. Choose a mix on Home to leave Artist Radio. Queued requests stay in place.")
     remove?.let { preset -> FocusRestoringAlertDialog(onDismissRequest = { remove = null }, title = { Text("Remove ${preset.name}?") },
         text = { Text("Your current mix settings will stay in place.") },
         confirmButton = { TextButton(onClick = { vm.removeMixPreset(preset.id); remove = null }, modifier = Modifier.tvFocusFeedback()) { Text("Remove") } },
@@ -144,13 +144,14 @@ import kotlinx.coroutines.launch
                 HorizontalDivider()
                 Text("Saved downloads", style = MaterialTheme.typography.titleMedium)
             }
-            item { SettingsDescription("${tracks.size} ${if (tracks.size == 1) "track" else "tracks"} · ${bytes / (1024 * 1024)} MB of 5 GB. Downloads stay on this device and work without Plex connectivity. Sign-out removes them. Audio only; artwork is not downloaded.") }
+            item { SettingsDescription("${tracks.size} ${if (tracks.size == 1) "track" else "tracks"} · ${bytes / (1024 * 1024)} MB of 5 GB. Downloads stay on this device and work without Plex connectivity. Sign-out removes them. Cover art is saved when available.") }
             item { SettingsToggle("Wi-Fi downloads only", "Wait for an unmetered connection. This applies to new downloads.", wifi, true) { wifi = it; vm.saveDownloadWifiOnly(it) } }
             item {
-                Row {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { vm.playOffline(tracks) }, enabled = tracks.isNotEmpty() && vm.isActivePlayer, modifier = Modifier.tvFocusFeedback()) { Text("Play downloads") }
-                    TextButton(onClick = { store.cancel(source) }, enabled = pending.isNotEmpty(), modifier = Modifier.tvFocusFeedback()) { Text("Cancel downloads") }
+                    OutlinedButton(onClick = { vm.playOffline(tracks.shuffled()) }, enabled = tracks.size > 1 && vm.isActivePlayer, modifier = Modifier.tvFocusFeedback()) { Text("Shuffle") }
                 }
+                if (pending.isNotEmpty()) TextButton(onClick = { store.cancel(source) }, modifier = Modifier.tvFocusFeedback()) { Text("Cancel downloads") }
                 if (pending.isNotEmpty()) SettingsDescription("${pending.size} downloads waiting or running. Wi-Fi-only downloads wait for an unmetered connection.")
                 if (tracks.isEmpty() && pending.isEmpty()) SettingsDescription("Download an album, playlist, queued songs, or the current track to listen offline.")
             }

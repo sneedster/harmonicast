@@ -5,6 +5,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 enum class MixDiscovery(val title: String, val description: String) {
+    SHUFFLE("Shuffle library", "Every playable track has an equal chance, regardless of rating. Your repeat window still applies."),
     STANDARD("Your usual mix", "Favorites and fresh discoveries"),
     FORGOTTEN("Forgotten favorites", "Rated 7 or higher, last heard at least 90 days ago"),
     UNDERPLAYED("Underplayed tracks", "One to three recorded Plex plays"),
@@ -51,7 +52,7 @@ internal class MixPresetStore(private val storage: ProfileStorage) {
 internal fun rediscoveryEligible(song: Song, mode: MixDiscovery, now: Long, local: Map<String, Long>): Boolean {
     val last = maxOf(song.lastPlayedAtMillis ?: 0, local[song.id] ?: 0)
     return when(mode) {
-        MixDiscovery.STANDARD -> true
+        MixDiscovery.STANDARD, MixDiscovery.SHUFFLE -> true
         MixDiscovery.FORGOTTEN -> (song.rating ?: 0.0) >= 7.0 && last > 0 && last <= now - 90 * ReplayWindow.DAY_MILLIS
         MixDiscovery.UNDERPLAYED -> song.viewCount in 1..3
         MixDiscovery.UNPLAYED -> song.viewCount == 0 && last == 0L

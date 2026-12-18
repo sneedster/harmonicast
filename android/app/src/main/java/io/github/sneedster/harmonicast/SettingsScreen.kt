@@ -274,7 +274,7 @@ private val selectionLabels = listOf("Equal chance", "Mild", "Normal", "Strong",
     SettingsDescription("Default: 1 week. Applies to automatic songs already queued as they come up. Explicit requests, Artist Radio, and Previous still work. Skips in other apps are only known when Plex records them.")
     if (vm.automaticMixStatus.isNotBlank()) SettingsDescription(vm.automaticMixStatus)
     HorizontalDivider()
-    SteppedSetting("Rated-track share", "Choose how many of every ten automatic picks come from rated tracks. The rest explore unrated tracks.",
+    SteppedSetting("Rated-track share", "Choose how many of every ten weighted picks come from rated tracks. Shuffle library ignores this balance and rating weights.",
         vm.ratedTrackShare, (0..10).map { when (it) { 0 -> "All unrated"; 10 -> "All rated"; else -> "$it rated · ${10-it} unrated" } }, vm.isHost && !vm.settingsSaving) { vm.saveRatedTrackShare(it, announce = false) }
     HorizontalDivider()
     SteppedSetting("Prefer higher ratings", "Choose how strongly higher ratings are favored within each candidate pool. Equal chance gives every candidate the same weight.", tuning.selection, selectionLabels, vm.isHost && vm.isPersonalMode) { vm.saveMusicTuning(tuning.copy(selection = it)) }

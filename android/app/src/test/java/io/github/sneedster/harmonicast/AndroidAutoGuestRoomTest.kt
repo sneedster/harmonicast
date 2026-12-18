@@ -139,10 +139,7 @@ class AndroidAutoGuestRoomTest {
             setField(service, "roomAccessGuard", guard)
             setField(service, "core", harmonicastCore(api))
             sourceChecksRemaining = 1
-            HarmonicastMediaService::class.java.getDeclaredMethod("startVerifiedGuestRoom", PlexRoomAccessGuard::class.java).apply {
-                isAccessible = true
-                invoke(service, guard)
-            }
+            service.startVerifiedGuestRoom(guard, requestedPort = 0)
 
             val failure = ShadowLog.getLogsForTag("HarmonicastMedia")
                 .last { it.msg == "Could not enable guest room" }.throwable

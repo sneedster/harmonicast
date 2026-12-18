@@ -486,11 +486,13 @@ class GuestRoomRouter internal constructor(
     }
 }
 
+internal const val DEFAULT_GUEST_ROOM_PORT = 8788
+
 /** Small HTTP adapter owned by the media service and active only while sharing is enabled. */
 class GuestRoomGateway(
     context: Context,
     private val core: HarmonicastCore,
-    private val requestedPort: Int = 8788,
+    private val requestedPort: Int = DEFAULT_GUEST_ROOM_PORT,
     private val bindAddress: String? = null,
     private val displayToggle: () -> Unit = {},
     private val displaySkip: () -> Unit = {},

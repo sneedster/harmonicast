@@ -395,6 +395,49 @@ class LocalHarmonicastCoreTest {
         assertEquals(1, automaticStarts)
     }
 
+    @Test fun replacingAQueueCommitsOfflineIntentAndExitsRadioInOneEvent() = runBlocking {
+        val storage = MemoryStorage()
+        storage.write(mapOf("local.radioActive" to "true", ReplayWindow.STATUS_KEY to "old"))
+        val core = LocalHarmonicastCore(source, storage)
+        core.queue.add(song("old"))
+        val snapshots = mutableListOf<String?>()
+        val subscription = core.observe({ if (it == CoreEvent.QUEUE_CHANGED) snapshots += storage.read("local.queue") }, {})
+        try {
+            core.queue.replace(listOf(song("a"), song("b")), offline = true)
+            assertEquals(listOf(storage.read("local.queue")), snapshots)
+            assertEquals("true", storage.read("local.offlinePlayback"))
+            assertEquals("false", storage.read("local.radioActive"))
+            assertEquals("", storage.read(ReplayWindow.STATUS_KEY))
+            assertEquals(listOf(song("a").id, song("b").id), core.queue.songs().map { it.id })
+            core.queue.clear()
+            assertEquals("false", storage.read("local.offlinePlayback"))
+        } finally { subscription.close() }
+    }
+
+    @Test fun removeOnlyTheSelectedOccurrenceAndRejectStaleTaps() = runBlocking {
+        val queue = LocalHarmonicastCore(source, MemoryStorage()).queue
+        queue.addPlaylist(listOf(song("1"), song("2"), song("1")))
+        val last = queue.songs().last()
+        assertTrue(queue.removeAt(2, last))
+        assertEquals(listOf(song("1").id, song("2").id), queue.songs().map { it.id })
+        assertFalse(queue.removeAt(1, last))
+        assertFalse(queue.removeAt(2, last))
+        assertEquals(2, queue.songs().size)
+        queue.add(song("1"))
+        queue.remove(song("1").id)
+        assertEquals(listOf(song("1").id, song("2").id), queue.songs().map { it.id })
+    }
+
+    @Test fun queuedAlbumsAndPlaylistsPrecedeAutomaticPrefetchWithoutOvertakingRequests() = runBlocking {
+        val queue = LocalHarmonicastCore(source, MemoryStorage()).queue
+        queue.addAll(listOf(song("auto").copy(isManual = false)))
+        queue.add(song("guest"))
+        queue.addPlaylist(listOf(song("a"), song("b"), song("a")))
+        queue.addAll(listOf(song("album")))
+        assertEquals(listOf("guest", "a", "b", "a", "album", "auto"),
+            queue.songs().map { it.id.substringAfterLast(':') })
+    }
+
     @Test fun playNextPreservesPlaylistOrderAheadOfExistingQueue() = runBlocking {
         val core = LocalHarmonicastCore(source, MemoryStorage())
         core.queue.add(song("old"))
