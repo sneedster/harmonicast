@@ -42,6 +42,31 @@ class ListeningFeaturesUiTest {
         compose.onNodeWithText("Headphones applied").assertExists()
         screenshot("sound-profiles-phone")
     }
+    @Test fun milkDropUsesBundledPresetsAndSamplesWithoutChangingThePlayerBuffer() {
+        val scripts = milkDropScripts(RuntimeEnvironment.getApplication())
+        assertTrue(scripts.contains("window.hcPresets="))
+        assertTrue(scripts.contains("window.HarmonicastMilk="))
+        assertFalse(scripts.contains("</script", ignoreCase = true))
+        val pcm = java.nio.ByteBuffer.allocate(2048 * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        repeat(2048) { i ->
+            val sample = (16000 * kotlin.math.sin(i * 2 * Math.PI * 1000 / 48000)).toInt().toShort()
+            pcm.putShort(sample).putShort(sample)
+        }
+        pcm.flip()
+        val original = pcm.array().copyOf()
+        try {
+            DemoAudio.captureWave = true
+            DemoAudio.displayBands()
+            DemoAudio.consume(pcm, 2, 48000)
+            assertEquals(0, pcm.position())
+            assertArrayEquals(original, pcm.array())
+            assertEquals(1024, DemoAudio.wave.size)
+            assertTrue(DemoAudio.wave.distinct().size > 8)
+            val levels = DemoAudio.displayBands()
+            assertEquals(8, levels.size)
+            assertTrue(levels[4] > .4f && levels.all { it in 0f..1f })
+        } finally { DemoAudio.captureWave = false }
+    }
     @Test @Config(qualifiers = "w1280dp-h720dp-mdpi") fun tvDemoscenePreviewAndControlsRender() {
         compose.setContent { MaterialTheme(colorScheme = playerColors("Nocturne")) { Surface(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxSize()) {
@@ -49,6 +74,8 @@ class ListeningFeaturesUiTest {
                 Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) { VisualizerSettingsContent() }
             }
         } } }
+        compose.onNodeWithText("MilkDrop").performClick()
+        compose.onNodeWithText("✓ MilkDrop").assertExists()
         compose.onNodeWithText("Starfield").performClick()
         compose.onNodeWithText("✓ Starfield").assertExists()
         compose.onNodeWithText("Classic neon").assertExists()

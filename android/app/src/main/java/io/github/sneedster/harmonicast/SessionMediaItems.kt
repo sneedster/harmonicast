@@ -28,6 +28,7 @@ internal object SessionMediaItems {
             // Media3 1.5.1 excludes localConfiguration from session/library IPC (MediaItem.toBundle).
             // Keep this private URI for ExoPlayer and NativePlaybackHost; never copy it into requestMetadata.
             .setUri(Uri.parse(streamUrl))
+            .setTag(song)
             .setMediaMetadata(AutoTrackRating.apply(metadata, song.rating)).build()
     }
 }

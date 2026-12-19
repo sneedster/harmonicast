@@ -117,7 +117,7 @@ internal data class CatalogLocation(val query: String, val mode: String = "searc
     }
     if (vm.plexAccess.canSubmitAcquisition && state.available && (vm.canWriteToPlex || grant?.available == true) && term.isNotBlank() && !vm.searchLoading) {
         Column(Modifier.padding(horizontal = 24.dp)) {
-            if (vm.results.isEmpty()) OutlinedButton(onClick = { picker = "search" }, modifier = Modifier.tvFocusFeedback()) { Text("Search connected music sources") }
+            if (vm.songMatches.items.isEmpty() && !vm.songMatches.failed && !vm.songMatches.hasMore) OutlinedButton(onClick = { picker = "search" }, modifier = Modifier.tvFocusFeedback()) { Text("Search connected music sources") }
             if (artist) OutlinedButton(onClick = { picker = "artist" }, modifier = Modifier.tvFocusFeedback()) { Text("Find songs by this artist") }
         }
     }

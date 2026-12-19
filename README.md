@@ -18,6 +18,13 @@ your selected Plex music library. **Your automatic mix** still favors rated musi
 by default. See the [logic audit](docs/LOGIC_AUDIT_2026-12-18.md) for the comparison
 and remaining device checks.
 
+The [smart playback preview](docs/SMART_PLAYBACK.md) adds adaptive transitions,
+ordered album playback, smart playlists, sonic journeys, listening history and
+an on-demand shuffle report. The guide includes a short phone and car test plan.
+[MilkDrop](docs/MILKDROP.md) adds 87 classic presets on Android TV and the
+paired browser display. [Download v1.1.33-preview](https://github.com/sneedster/harmonicast/releases/tag/v1.1.33-preview)
+to try these features. Android normally blocks installing v1.1.32 over the preview.
+
 ## Features
 
 - Nocturne browsing/player UI with persistent Nocturne, Aurora, and Ember palettes.

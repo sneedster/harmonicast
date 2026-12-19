@@ -9,7 +9,7 @@ import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import org.json.JSONArray
 import java.io.File
-import java.security.MessageDigest
+import okio.ByteString.Companion.encodeUtf8
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -27,7 +27,21 @@ class OfflineStore(private val context: Context) {
     internal fun connected(): Boolean = context.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork != null
     private fun cacheIndex(source: PersonalPlexSource) = File(directory(source), "cache.json")
     private fun targetsFile(source: PersonalPlexSource) = File(directory(source), "cache_targets.json")
-    private fun cacheMetadata(source: PersonalPlexSource): List<Song> = runCatching { decodeSongs(JSONArray(cacheIndex(source).takeIf { it.isFile }?.readText() ?: "[]")) }.getOrDefault(emptyList())
+    /** All writers rename an index under the shared store lock. Reuse that
+     * decoded snapshot across UI, playback and worker instances until it changes. */
+    private class Index(val length: Long, val modified: Long, val entries: List<Song>) {
+        val byId = entries.associateBy { it.id }
+    }
+    private fun readIndex(file: File): Index {
+        val length = file.length()
+        val modified = file.lastModified()
+        indexes[file]?.let { if (it.length == length && it.modified == modified) return it }
+        val entries = if (length == 0L) emptyList() else runCatching {
+            decodeSongs(JSONArray(file.readText()))
+        }.getOrDefault(emptyList())
+        return Index(length, modified, entries).also { indexes[file] = it }
+    }
+    private fun cacheMetadata(source: PersonalPlexSource) = readIndex(cacheIndex(source)).entries
     fun cachedSongs(source: PersonalPlexSource): List<Song> = synchronized(lock) { cacheMetadata(source).filter { audio(source, it.id).let { file -> file.isFile && file.length() > 0 } } }
     fun availableSongs(source: PersonalPlexSource): List<Song> = synchronized(lock) { (songs(source) + cachedSongs(source)).distinctBy { it.id } }
     fun cachedBytes(source: PersonalPlexSource) = cachedSongs(source).sumOf { audio(source, it.id).length() + artwork(source, it.id).length() }
@@ -35,13 +49,16 @@ class OfflineStore(private val context: Context) {
     fun songs(source: PersonalPlexSource): List<Song> = synchronized(lock) {
         metadata(source).filter { audio(source, it.id).let { file -> file.exists() && file.length() > 0 } }
     }
-    private fun metadata(source: PersonalPlexSource): List<Song> = runCatching {
-        decodeSongs(JSONArray(index(source).takeIf { it.isFile }?.readText() ?: "[]"))
-    }.getOrDefault(emptyList())
-    fun song(source: PersonalPlexSource, id: String) = availableSongs(source).firstOrNull { it.id == id }
+    private fun metadata(source: PersonalPlexSource) = readIndex(index(source)).entries
+    private fun indexed(source: PersonalPlexSource, id: String): Song? =
+        readIndex(index(source)).byId[id] ?: readIndex(cacheIndex(source)).byId[id]
+    fun song(source: PersonalPlexSource, id: String): Song? = synchronized(lock) {
+        val file = audio(source, id)
+        if (file.isFile && file.length() > 0) indexed(source, id) else null
+    }
     fun uri(source: PersonalPlexSource, id: String): String? = synchronized(lock) {
-        if ((metadata(source) + cacheMetadata(source)).none { it.id == id }) null
-        else audio(source, id).takeIf { it.isFile && it.length() > 0 }?.let { Uri.fromFile(it).toString() }
+        val file = audio(source, id)
+        if (file.isFile && file.length() > 0 && indexed(source, id) != null) Uri.fromFile(file).toString() else null
     }
     fun artworkUri(source: PersonalPlexSource, id: String): String? = synchronized(lock) {
         if (uri(source, id) == null) null
@@ -51,9 +68,9 @@ class OfflineStore(private val context: Context) {
         System.currentTimeMillis() - artworkAttempt(source, id).lastModified() >= ARTWORK_RETRY_MS
     fun bytes(source: PersonalPlexSource) = songs(source).sumOf { audio(source, it.id).length() + artwork(source, it.id).length() }
     private fun generations(): JSONObject = runCatching { JSONObject(File(base, "generations.json").readText()) }.getOrDefault(JSONObject())
-    private fun bump(key: String) {
+    private fun bump(key: String) = writeGenerations(generations().put(key, java.util.UUID.randomUUID().toString()))
+    private fun writeGenerations(data: JSONObject) {
         base.mkdirs()
-        val data = generations().put(key, java.util.UUID.randomUUID().toString())
         val pending = File(base, "generations.tmp"); pending.writeText(data.toString())
         check(pending.renameTo(File(base, "generations.json")))
     }
@@ -112,7 +129,12 @@ class OfflineStore(private val context: Context) {
         writeIndex(source, emptyList())
         saved.filter { song -> cacheMetadata(source).none { it.id == song.id } }.forEach { deleteFiles(source, it.id) }
     }
-    fun clearAll() = synchronized(lock) { WorkManager.getInstance(context).cancelAllWorkByTag("offline_music"); base.deleteRecursively(); Unit }
+    fun clearAll() = synchronized(lock) {
+        WorkManager.getInstance(context).cancelAllWorkByTag("offline_music")
+        indexes.clear()
+        base.deleteRecursively()
+        Unit
+    }
 
     /** Update a bounded moving window. Saved downloads never belong to the eviction pool. */
     fun syncQueueCache(source: PersonalPlexSource, queue: List<Song>, enabled: Boolean = cacheSettings.enabled,
@@ -121,20 +143,18 @@ class OfflineStore(private val context: Context) {
         val ids = desired.map { it.id }
         val previous = targets(source)
         val manager = WorkManager.getInstance(context)
-        if (!generations().has(cacheTag(source))) bump(cacheTag(source))
-        (previous - ids.toSet()).forEach { id ->
-            bump(cacheWorkName(source, id)); manager.cancelUniqueWork(cacheWorkName(source, id))
-        }
-        writeJson(targetsFile(source), JSONArray(ids))
+        val versions = generations()
+        if (updateCacheVersions(versions, cacheTag(source), previous, ids)) writeGenerations(versions)
+        (previous - ids.toSet()).forEach { id -> manager.cancelUniqueWork(cacheWorkName(source, id)) }
+        if (previous != ids) writeJson(targetsFile(source), JSONArray(ids))
         val cached = cacheMetadata(source)
         val removed = cached.filter { it.id !in ids }
         // Audio may already be cached from an older queue snapshot. Refresh its
         // credential-free metadata from the current queue so fields such as the
         // Plex rating are not frozen at the value present when audio was fetched.
         val desiredById = desired.associateBy { it.id }
-        writeCache(source, cached.filter { it.id in ids }.map { old ->
-            desiredById[old.id]?.let(::clean) ?: old
-        })
+        val refreshed = cached.filter { it.id in ids }.map { old -> desiredById[old.id]?.let(::clean) ?: old }
+        if (cached != refreshed) writeCache(source, refreshed)
         removed.filter { song -> metadata(source).none { it.id == song.id } }.forEach { deleteFiles(source, it.id) }
         desired.filter { song -> metadata(source).none { it.id == song.id } &&
             (uri(source, song.id) == null || needsArtwork(source, song.id)) }.forEach { song ->
@@ -144,7 +164,8 @@ class OfflineStore(private val context: Context) {
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED).build())
                 .addTag(cacheTag(source)).addTag("offline_music")
                 .addTag(cacheRequestTag(source, song.id)).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
-            manager.enqueueUniqueWork(cacheWorkName(source, song.id), ExistingWorkPolicy.KEEP, request)
+            val policy = if (song.id in previous) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.REPLACE
+            manager.enqueueUniqueWork(cacheWorkName(source, song.id), policy, request)
         }
         // Repair pre-artwork saved downloads using their own Wi-Fi preference, without
         // re-downloading audio or making them part of the rolling eviction pool.
@@ -203,15 +224,20 @@ class OfflineStore(private val context: Context) {
     private fun writeJson(target: File, data: JSONArray) {
         val pending = File(target.parentFile, target.name + ".tmp")
         pending.writeText(data.toString()); check(pending.renameTo(target)) { "Could not save offline index" }
+        indexes.remove(target)
     }
     private fun writeIndex(source: PersonalPlexSource, songs: List<Song>) {
         val target = index(source); val pending = File(target.parentFile, "tracks.tmp")
         pending.writeText(JSONArray().apply { songs.forEach { put(encodeSong(it)) } }.toString())
         check(pending.renameTo(target)) { "Could not save downloads" }
+        indexes.remove(target)
     }
     internal fun partial(source: PersonalPlexSource, id: String, attempt: String = "") = File(directory(source), "${digest(id)}$attempt.part")
     companion object {
         private val lock = Any()
+        private val indexes = object : LinkedHashMap<File, Index>(8, .75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<File, Index>) = size > 6
+        }
         const val MAX_TRACK = 256L * 1024 * 1024
         const val MAX_ARTWORK = 512 * 1024
         private const val ARTWORK_RETRY_MS = 6L * 60 * 60 * 1000
@@ -219,7 +245,29 @@ class OfflineStore(private val context: Context) {
         fun cacheTag(source: PersonalPlexSource) = "queue_cache:${scope(source)}"
         fun cacheWorkName(source: PersonalPlexSource, id: String) = "${cacheTag(source)}:${digest(id)}"
         const val MAX_TOTAL = 5L * 1024 * 1024 * 1024
-        fun digest(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+        fun digest(value: String) = value.encodeUtf8().sha256().hex()
+
+        /** Avoid a permanent tombstone for every track ever played. Give a
+         * returning track a fresh version so an old worker cannot commit. */
+        internal fun updateCacheVersions(data: JSONObject, tag: String, previous: List<String>, desired: List<String>): Boolean {
+            var changed = false
+            if (!data.has(tag)) {
+                data.put(tag, java.util.UUID.randomUUID().toString())
+                changed = true
+            }
+            val wanted = desired.associateBy { "$tag:${digest(it)}" }
+            val obsolete = data.keys().asSequence().filter { it.startsWith("$tag:") && it !in wanted }.toList()
+            for (key in obsolete) { data.remove(key); changed = true }
+            for ((key, id) in wanted) {
+                // Preserve in-flight work from before the upgrade, including
+                // legacy first-time requests that may only have a group version.
+                if (id !in previous) {
+                    data.put(key, java.util.UUID.randomUUID().toString())
+                    changed = true
+                }
+            }
+            return changed
+        }
         fun scope(source: PersonalPlexSource) = digest("${source.accountToken}\u0000${source.machineIdentifier}\u0000${source.libraryKey}")
         fun tag(source: PersonalPlexSource) = "offline_music:${scope(source)}"
         fun workName(source: PersonalPlexSource, id: String) = "${tag(source)}:${digest(id)}"

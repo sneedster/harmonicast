@@ -20,6 +20,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -33,6 +35,12 @@ import androidx.compose.ui.unit.sp
     val song = vm.nowPlaying.song
     var details by remember(song?.id) { mutableStateOf(false) }
     var moreActions by remember { mutableStateOf(false) }
+    var explaining by remember(song?.id) { mutableStateOf(false) }
+    if (explaining && song != null) {
+        val join = if (vm.isPersonalMode && !vm.nearbyRoomState.connected && !HarmonicastMediaService.nativeOutputActive.value)
+            HarmonicastMediaService.currentJoin.value else null
+        SelectionDialog(song, join) { explaining = false }
+    }
     BackHandler(details) { details = false }
     if (details && song != null) {
         ArtistDiscoveryPage(vm, song) { details = false }
@@ -48,8 +56,24 @@ import androidx.compose.ui.unit.sp
     val colors = MaterialTheme.colorScheme
     val demoContext = androidx.compose.ui.platform.LocalContext.current
     val demo = remember(demoContext) { DemoSettings(demoContext) }
+    val milk = isTvDevice() && demo.scene == DemoScene.MILKDROP &&
+        android.provider.Settings.Global.getFloat(demoContext.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
+    var expanded by remember { mutableStateOf(false) }
+    var advance by remember { mutableIntStateOf(0) }
+    BackHandler(milk && expanded) { expanded = false }
     Box(Modifier.fillMaxSize()) {
-    if (isTvDevice() && demo.scene != DemoScene.OFF) DemoVisualizer(demo.scene, demo.neon, vm.nowPlaying.isPlaying, Modifier.fillMaxSize())
+    if (milk) {
+        MilkDropLayer(vm.nowPlaying.isPlaying, advance, Modifier.fillMaxSize())
+        if (expanded) {
+            val focus = remember { FocusRequester() }
+            Box(Modifier.fillMaxSize().focusRequester(focus).clickable(onClickLabel = "Next MilkDrop preset") { advance++ })
+            LaunchedEffect(Unit) { focus.requestFocus() }
+            return@Box
+        }
+        Box(Modifier.fillMaxSize().background(colors.surface.copy(alpha = .52f)))
+    } else if (isTvDevice() && demo.scene != DemoScene.OFF && demo.scene != DemoScene.MILKDROP) {
+        DemoVisualizer(demo.scene, demo.neon, vm.nowPlaying.isPlaying, Modifier.fillMaxSize())
+    }
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
         val wide = maxWidth >= 480.dp && maxWidth > maxHeight
         val compact = wide && maxHeight < 380.dp
@@ -97,6 +121,9 @@ import androidx.compose.ui.unit.sp
         }
         val extraActions: @Composable () -> Unit = {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                if (milk) IconButton(onClick = { expanded = true }, modifier = Modifier.tvFocusFeedback()) {
+                    Icon(Icons.Default.Fullscreen, "Full screen MilkDrop")
+                }
                 PrivateTrackRepairAction(song, vm.isPersonalMode && vm.canWriteToPlex && !vm.nearbyRoomState.connected)
                 if (compact) {
                     IconButton(onClick = { vm.queueSimilar() }, enabled = vm.isActivePlayer && !vm.radioBusy, modifier = Modifier.tvFocusFeedback()) { Icon(Icons.Default.Radio, "Artist Radio") }
@@ -108,6 +135,11 @@ import androidx.compose.ui.unit.sp
                 Box {
                     IconButton(onClick = { moreActions = true }, modifier = Modifier.tvFocusFeedback()) { Icon(Icons.Default.MoreVert, "More listening actions") }
                     DropdownMenu(expanded = moreActions, onDismissRequest = { moreActions = false }) {
+                        DropdownMenuItem(text = { Text("Why this song?") },
+                            onClick = { moreActions = false; explaining = true })
+                        DropdownMenuItem(text = { Text("Start Sonic Radio") },
+                            enabled = vm.isActivePlayer && vm.isPersonalMode && !vm.radioBusy,
+                            onClick = { moreActions = false; vm.queueSimilar(sonic = true) })
                         DropdownMenuItem(text = { Text("Take me somewhere different") }, enabled = vm.isActivePlayer && vm.isPersonalMode,
                             onClick = { moreActions = false; vm.somewhereDifferent() })
                         DropdownMenuItem(text = { Text("Download track") }, enabled = vm.isPersonalMode && !vm.nearbyRoomState.connected,

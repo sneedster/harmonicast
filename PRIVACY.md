@@ -14,6 +14,29 @@ receive track metadata and artwork. Sign out to remove the personal source;
 clear storage or uninstall to remove all local app data. Plex-side data is managed
 separately.
 
+The smart playback preview can request gain, loudness measurements and sonic
+matches from the selected Plex server. It calculates overlaps on the device.
+It does not send audio to a third-party analysis service. The shuffle report
+can read metadata for the entire selected library, which can use mobile data.
+
+The optional MilkDrop TV visualizer uses a short window of local playback
+samples. The paired room display receives eight frequency levels from the
+host while its visualizer is active. It receives no raw audio or stream
+address. Visualization needs no microphone or external preset service.
+
+Saved Harmonicast smart playlists store names and rules privately on this
+device. Plex receives the filters when they run. Large pending selections
+store numeric Plex track IDs in the app’s private, non-backed-up files.
+Signing out clears saved rules and the active queue. Android Auto can display
+saved list names when browsing personal playlists. Editing a regular Plex
+playlist changes the server copy. Reordering an entry takes effect immediately.
+
+Listening stats use up to 500 finishes and skips on this device. The display
+history excludes stream URLs, artwork URLs, credentials and participant IDs.
+Clearing it leaves recent-play timestamps used for repeat protection and any
+Plex-side history intact. A different account or sign-out clears those local
+timestamps. A library switch clears the display history.
+
 Offline downloads and the rolling queue cache store complete audio, cover images and track
 metadata in private app storage, excluded from Android backup and device transfer.
 The queue cache defaults to 12 tracks and allows mobile data; its window and mobile

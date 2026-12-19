@@ -71,6 +71,33 @@ class AppProfileTest {
         assertEquals("[]", storage.read("local.playbackHistory"))
     }
 
+    @Test fun changingOnlyAnEndpointPreservesPlaybackButANewLibraryClearsTheOrder() {
+        val storage = MemoryStorage()
+        val home = HomeProfileStore(storage)
+        home.savePersonalSource(source)
+        val listening = mapOf("local.queue" to "queue", "local.playback" to "playback",
+            "local.playbackHistory" to "history", ShuffleDeck.KEY to "5:123:2", SmartOrderStore.ORDER to "order",
+            SmartPlaylistStore.KEY to "rules", RecentTrackPlays.KEY to "times")
+        storage.write(listening)
+        home.savePersonalSource(source.copy(baseUrl = "https://replacement"))
+        assertTrue(listening.all { (key, value) -> storage.read(key) == value })
+        home.savePersonalSource(source.copy(libraryKey = "4"))
+        assertEquals("[]", storage.read("local.queue"))
+        assertEquals("", storage.read("local.playback"))
+        assertEquals("[]", storage.read("local.playbackHistory"))
+        assertEquals("", storage.read(ShuffleDeck.KEY))
+        assertEquals("", storage.read(SmartOrderStore.ORDER))
+        assertEquals("times", storage.read(RecentTrackPlays.KEY))
+        assertEquals("rules", storage.read(SmartPlaylistStore.KEY))
+        val generation = storage.read("local.mixEpoch")
+        storage.write(listening)
+        home.savePersonalSource(source.copy(libraryKey = "4", accountToken = "new"))
+        assertEquals("{}", storage.read(RecentTrackPlays.KEY))
+        assertEquals("{}", storage.read(SmartPlaylistStore.KEY))
+        assertEquals("[]", storage.read("local.queue"))
+        assertNotEquals(generation, storage.read("local.mixEpoch"))
+    }
+
     @Test fun sharedLibraryRetainsSeparateAccountAndServerTokens() {
         val storage = MemoryStorage()
         HomeProfileStore(storage).savePersonalSource(source.copy(token = "shared-token", accountToken = "account-token", canWriteToPlex = false))

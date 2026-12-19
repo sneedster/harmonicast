@@ -471,8 +471,10 @@ class LocalPlexClientTest {
         val first = client.playlistPage(source, "plex-playlist:machine:9")
         assertEquals(listOf("Repeat", "Repeat"), first.tracks.map { it.title })
         assertEquals(3, first.nextOffset)
+        assertEquals(listOf(0, 2), first.positions)
         val last = client.playlistPage(source, "plex-playlist:machine:9", first.nextOffset!!)
         assertEquals(listOf("Last"), last.tracks.map { it.title })
+        assertEquals(listOf(3), last.positions)
         assertNull(last.nextOffset)
         assertTrue(http.calls.last().url.contains("X-Plex-Container-Start=3"))
         try { client.playlistPage(source, "plex-playlist:other:9"); fail("Expected identity rejection") }

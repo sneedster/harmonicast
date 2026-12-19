@@ -32,9 +32,11 @@ internal fun versionParts(value: String): List<Int>? = Regex("^v?(\\d+)\\.(\\d+)
     ?.groupValues?.drop(1)?.map { it.toIntOrNull() ?: return null }
 internal fun newerVersion(candidate: String, current: String): Boolean {
     val a = versionParts(candidate) ?: return false
-    val b = versionParts(current) ?: return false
+    // A locally installed preview can graduate to the final version with
+    // the same three numbers. Remote candidates must still be stable tags.
+    val b = versionParts(current.removeSuffix("-preview")) ?: return false
     for (i in a.indices) if (a[i] != b[i]) return a[i] > b[i]
-    return false
+    return current.endsWith("-preview")
 }
 internal fun parseAppRelease(json: String, current: String): AppRelease? {
     val release = JSONObject(json)

@@ -66,6 +66,18 @@ for v1.1.21. Pixel UI and offline playback checks passed; physical TV, Android A
 and prolonged background scheduling still need device acceptance. See
 [behavior and validation](docs/LISTENING_FEATURES.md).
 
+## Smart playback preview
+
+The development branch adds adaptive transitions, optional gain leveling,
+album and playlist playback from a selected row, request-safe retries and
+a visible shuffle report. It also adds multi-artist and multi-album mixes,
+sonic journeys, Sonic Radio, paged personal search, saved local smart playlists,
+manual Plex playlist editing and local listening trends. See
+[Smart playback](docs/SMART_PLAYBACK.md) for scope and acceptance checks.
+Audible joins, screen-off battery use, phone interruptions, room transfer,
+physical car controls and edits against a disposable Plex playlist still
+require device or server testing.
+
 ## Ongoing quality
 
 - Artist Radio mixes the starting performer with directly related artists and

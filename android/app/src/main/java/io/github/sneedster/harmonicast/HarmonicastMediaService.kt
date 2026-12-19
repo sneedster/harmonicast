@@ -9,7 +9,6 @@ import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -29,8 +28,12 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.guava.future
+import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import java.util.concurrent.atomic.AtomicReference
@@ -39,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 class HarmonicastMediaService : MediaLibraryService() {
     private lateinit var player: ExoPlayer
     private var mediaLibrarySession: MediaLibrarySession? = null
+    private var bindingLegacyBrowser = false
     private lateinit var api: AppStorage
     private lateinit var core: HarmonicastCore
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -73,11 +77,17 @@ class HarmonicastMediaService : MediaLibraryService() {
     private val cacheConnectivity by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
     private val cacheNetworkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: android.net.Network) {
-            scope.launch { if (::player.isInitialized) scheduleQueueCache() }
+            scope.launch {
+                if (::player.isInitialized) {
+                    recovery.retryNow()
+                    scheduleQueueCache()
+                }
+            }
         }
     }
     private var queueCacheJob: kotlinx.coroutines.Job? = null
     private var restoreJob: kotlinx.coroutines.Job? = null
+    private var activated = false
     private var queueRefillJob: kotlinx.coroutines.Job? = null
     private var positionSaveJob: kotlinx.coroutines.Job? = null
     private var plexTimelineTracker = PlexTimelineTracker()
@@ -90,9 +100,27 @@ class HarmonicastMediaService : MediaLibraryService() {
     private var plexTimelineWorker: kotlinx.coroutines.Job? = null
     private var plexTimelineClosed = false
     private var previousMediaItem: MediaItem? = null
-    private data class HistoryItem(val mediaItem: MediaItem, val isAuto: Boolean)
+    private data class HistoryItem(val mediaItem: MediaItem, val isAuto: Boolean, val occurrence: Long)
+    private var replaying: HistoryItem? = null
+    private var occurrence = 0L
+    private var recordedOccurrence = -1L
+    private var failedOccurrence = -1L
+    private var pauseGeneration = 0L
+    private var statePublication: kotlinx.coroutines.Job? = null
+    private var selectionRequest: ListenableFuture<*>? = null
     private val playbackHistory = PlaybackHistory<HistoryItem>()
-    private var changingTrack = false
+    private val recovery = QueueRecovery(scope) { queueNotice.value = it }
+    private val commands: TransportCommands = TransportCommands(scope,
+        failed = { Log.w("HarmonicastMedia", "Transport failed (${it.javaClass.simpleName})") },
+        idle = { reportPlexPlaybackState(); transitions.schedule() },
+    )
+    private val transitions: TransitionPlayback by lazy {
+        TransitionPlayback(scope, { player }, { core as? LocalHarmonicastCore },
+            { nativeOutput == null && !nativeOutputBusy && !commands.busy && !playbackHistory.hasForward &&
+                selectionRequest?.isDone != false && !webSocketStopped },
+            { TransitionSettings.read(api.storage) }, ::createMediaItem, { buildPlayer(false) },
+            { Log.w("HarmonicastMedia", "Preparation failed (${it.javaClass.simpleName})") })
+    }
     private data class RoomPlayer(val address: String, val code: String, val name: String)
     private val roomPlayers = mutableMapOf<String, RoomPlayer>()
     private var nativeParticipant: String? = null
@@ -120,14 +148,16 @@ class HarmonicastMediaService : MediaLibraryService() {
         private const val ROOT_ID = "harmonicast:root"
         private const val SHUFFLE_LIBRARY_ID = "harmonicast:shuffle-library"
         const val EXTRA_QUEUE_INDEX = "queueIndex"
+        internal const val RETRY_QUEUE_ACTION = "io.github.sneedster.harmonicast.RETRY_QUEUE"
         const val EXTRA_MIX_MODE = "mixMode"
         private const val PLAY_RANDOM_ID = "harmonicast:play-random"
         private const val QUEUE_ID = "harmonicast:queue"
+        private const val QUEUE_PAGE_PREFIX = "harmonicast:queue-page:"
         private const val HOME_ID = "harmonicast:home"
         private const val PLAYLISTS_ID = "harmonicast:playlists"
         private const val PLAYLIST_ID_PREFIX = "harmonicast:playlist:"
-        private const val PLAY_PLAYLIST_PREFIX = "harmonicast:play-playlist:"
-        private const val SHUFFLE_PLAYLIST_PREFIX = "harmonicast:shuffle-playlist:"
+        private const val PLAYLIST_PAGE_PREFIX = "harmonicast:playlist-page:"
+        private const val SAVED_LIST_PREFIX = "harmonicast:saved:"
         private const val COMMAND_PLAY_SIMILAR = "io.github.sneedster.harmonicast.PLAY_SIMILAR"
         private const val COMMAND_VOTE_UP = "io.github.sneedster.harmonicast.VOTE_UP"
         private const val COMMAND_VOTE_DOWN = "io.github.sneedster.harmonicast.VOTE_DOWN"
@@ -138,11 +168,14 @@ class HarmonicastMediaService : MediaLibraryService() {
         const val START_RANDOM_PLAYBACK_ACTION = "io.github.sneedster.harmonicast.START_RANDOM_PLAYBACK"
         const val START_COLLECTION_ACTION = "io.github.sneedster.harmonicast.START_COLLECTION"
         const val SKIP_PLAYBACK_ACTION = "io.github.sneedster.harmonicast.SKIP_PLAYBACK"
+        const val TRANSITION_SETTINGS_ACTION = "io.github.sneedster.harmonicast.TRANSITION_SETTINGS"
         const val CACHE_SETTINGS_ACTION = "io.github.sneedster.harmonicast.CACHE_SETTINGS"
         const val RELOAD_PROFILE_ACTION = "io.github.sneedster.harmonicast.RELOAD_PROFILE"
         const val ENABLE_GUEST_CONTROL_ACTION = "io.github.sneedster.harmonicast.ENABLE_GUEST_CONTROL"
         const val TRANSFER_PLAYBACK_ACTION = "io.github.sneedster.harmonicast.TRANSFER_PLAYBACK"
         const val TAKE_BACK_PLAYBACK_ACTION = "io.github.sneedster.harmonicast.TAKE_BACK_PLAYBACK"
+        internal val queueNotice = mutableStateOf("")
+        internal val currentJoin = mutableStateOf<TrackJoin?>(null)
         val nativeOutputStatus = mutableStateOf("")
         val nativeOutputActive = mutableStateOf(false)
         const val DISABLE_GUEST_CONTROL_ACTION = "io.github.sneedster.harmonicast.DISABLE_GUEST_CONTROL"
@@ -152,81 +185,149 @@ class HarmonicastMediaService : MediaLibraryService() {
         private val CLEAR_QUEUE_COMMAND = SessionCommand(COMMAND_CLEAR_QUEUE, Bundle())
     }
 
-    @OptIn(UnstableApi::class)
-    override fun onCreate() {
-        super.onCreate()
-        val exoPlayer = ExoPlayer.Builder(this, equalizerRenderers(this))
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .setUsage(C.USAGE_MEDIA)
-                    .build(),
-                true
-            )
-            .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
-            .build()
-        api = AppStorage(getSharedPreferences("harmonicast", Context.MODE_PRIVATE), this)
-        core = harmonicastCore(api)
-        AcquisitionRuntime.get(this).start()
+    private val musicAttributes = AudioAttributes.Builder()
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).setUsage(C.USAGE_MEDIA).build()
 
+    @OptIn(UnstableApi::class)
+    private fun buildPlayer(focus: Boolean): ExoPlayer = ExoPlayer.Builder(this, equalizerRenderers(this))
+        .setAudioAttributes(musicAttributes, focus)
+        .setHandleAudioBecomingNoisy(true)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .build()
+
+    private fun observePlayer(exoPlayer: ExoPlayer) {
         exoPlayer.addListener(object : Player.Listener {
+            private var resumeAfterClear = false
+
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                Log.e(
-                    "HarmonicastMedia",
-                    "Playback failed (${error.errorCodeName}): ${error.message ?: "no message"}",
-                    error,
-                )
+                if (player !== exoPlayer) return
+                transitions.cancelNext()
+                Log.e("HarmonicastMedia", "Playback failed (${error.errorCodeName})")
                 val source = api.profile.personalSource
                 val item = exoPlayer.currentMediaItem
-                val local = if (source != null && item != null) api.offline?.uri(source, item.mediaId) else null
+                if (nativeOutput != null || item == null) return
+                val failedAt = occurrence
+                failedOccurrence = failedAt
+                val local = source?.let { api.offline?.uri(it, item.mediaId) }
                 // A full download may finish after this track was prepared as a stream.
                 // Retry once using that complete file, preserving position and intent.
-                if (nativeOutput == null && error.errorCode in 2000..2009 && local != null &&
-                    item?.localConfiguration?.uri?.scheme != "file") {
+                if (error.errorCode in 2000..2009 && local != null && item.localConfiguration?.uri?.scheme != "file") {
                     val position = exoPlayer.currentPosition
                     val play = exoPlayer.playWhenReady
-                    exoPlayer.setMediaItem(item!!.buildUpon().setUri(local).build(), position)
-                    exoPlayer.prepare(); exoPlayer.playWhenReady = play
+                    exoPlayer.setMediaItem(item.buildUpon().setUri(local).build(), position)
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = play
+                } else {
+                    recovery.offerStreamRetry(current = {
+                        player === exoPlayer && occurrence == failedAt && exoPlayer.playerError != null &&
+                            nativeOutput == null && !nativeOutputBusy && !commands.busy && !webSocketStopped
+                    }) {
+                        // Preparing the same player retries the original position.
+                        // Never dequeue or re-publish this as a new song.
+                        exoPlayer.prepare()
+                        exoPlayer.play()
+                    }
                 }
             }
 
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED && nativeOutput == null) {
+                if (player !== exoPlayer || nativeOutput != null) return
+                if (state == Player.STATE_ENDED) {
+                    // Clearing a rejected item may emit its own ENDED event.
+                    // Only an actual track can complete here.
+                    if (exoPlayer.currentMediaItem == null) return
                     reportPlexPlaybackState(PlexPlaybackState.STOPPED)
-                    advance("ended")
-                }
+                    val handoff = transitions.finish()
+                    if (handoff?.player != null) adoptPlayer(handoff)
+                    else advance("ended")
+                } else if (state == Player.STATE_IDLE) transitions.cancelNext()
             }
 
             override fun onEvents(player: Player, events: Player.Events) {
-                reportPlexPlaybackState()
+                // Gain automation can produce 50 volume-only callbacks a second.
+                // A fade alone never changes the timeline or scrobble threshold.
+                if (player === this@HarmonicastMediaService.player &&
+                    (events.size() != 1 || !events.contains(Player.EVENT_VOLUME_CHANGED))) reportPlexPlaybackState()
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (player === exoPlayer && !playWhenReady) {
+                    pauseGeneration++
+                    recovery.reset()
+                }
+            }
+
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo, reason: Int) {
+                if (player === exoPlayer && (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                        reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT)) {
+                    recovery.reset()
+                    transitions.seeked()
+                }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (player !== exoPlayer) return
+                if (isPlaying) {
+                    failedOccurrence = -1L
+                    if (recovery.streamFailed) recovery.reset()
+                }
+                transitions.playingChanged(isPlaying)
                 syncCurrentPlaybackState(isPlaying)
                 if (isPlaying) startPositionSaving() else stopPositionSaving()
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                // Android Auto can start a search result without toggling the
-                // playing flag again. Publish the item transition as well so
-                // the phone UI immediately reflects the selected track.
-                val previous = previousMediaItem
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && previous != null && mediaItem != null) {
-                    consumeAutomaticQueueTransition(previous, mediaItem)
+                if (player !== exoPlayer) return
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && mediaItem != null) {
+                    val handoff = transitions.finish(mediaItem)
+                    val previous = previousMediaItem
+                    if (previous != null) {
+                        reportPlexPlaybackState(PlexPlaybackState.STOPPED, previous)
+                        recordPlaybackEvent(previous, "complete", 1.0)
+                    }
+                    if (handoff == null) {
+                        // A new head won the race at the decoder boundary. Never
+                        // consume that request on behalf of the item just replaced.
+                        // clearMediaItems() may queue the null-item callback
+                        // behind this event. Wait until that callback has
+                        // published its new occurrence before advancing once.
+                        transitions.cancelNext()
+                        resumeAfterClear = true
+                        player.clearMediaItems()
+                        return
+                    }
+                    currentIsAuto.set(!handoff.selection.expected.isManual)
+                    if (player.currentMediaItemIndex > 0) player.removeMediaItems(0, player.currentMediaItemIndex)
+                    acceptCurrentItem(mediaItem, handoff)
+                } else {
+                    val resume = resumeAfterClear && mediaItem == null
+                    resumeAfterClear = false
+                    acceptCurrentItem(mediaItem)
+                    if (resume) advance("ended")
                 }
-                if (mediaItem != null) playbackHistory.record(HistoryItem(mediaItem, currentIsAuto.get()))
-                previousMediaItem = mediaItem
-                updateCustomLayout(radioQueueActive)
-                syncCurrentPlaybackState(player.isPlaying)
-                scheduleQueueCache()
             }
         })
+    }
 
-        // Handle transport outside the single-item Media3 timeline.
-        val forwardingPlayer = object : ForwardingPlayer(exoPlayer) {
+    // Keep the speculative Media3 item private. The Request queue is the public list.
+    @OptIn(UnstableApi::class)
+    private fun sessionPlayer(exoPlayer: ExoPlayer): Player =
+        object : QueueSessionPlayer(exoPlayer) {
+            // Some Media3 clients share objects in-process. The platform
+            // compatibility session also reads localConfiguration.uri into
+            // METADATA_KEY_MEDIA_URI before IPC. Give both only public fields.
+            // The service and receiver still use the original ExoPlayer item.
+            override fun getCurrentMediaItem(): MediaItem? = exoPlayer.currentMediaItem?.let {
+                MediaItem.Builder().setMediaId(it.mediaId).setMediaMetadata(it.mediaMetadata).build()
+            }
+
             override fun play() {
                 nativeOutput?.let { it.play(true); return }
+                if (exoPlayer.playbackState == Player.STATE_ENDED && queueNotice.value.isNotEmpty()) {
+                    recovery.retryByTap()
+                    return
+                }
                 if (exoPlayer.playerError != null) exoPlayer.prepare()
                 super.play()
             }
@@ -245,23 +346,6 @@ class HarmonicastMediaService : MediaLibraryService() {
                 nativeOutput?.let { it.seek(positionMs); return }; super.seekTo(mediaItemIndex, positionMs)
             }
             override fun stop() { nativeOutput?.let { it.play(false); return }; super.stop() }
-
-            override fun getAvailableCommands(): Player.Commands {
-                return super.getAvailableCommands().buildUpon()
-                    .add(COMMAND_SEEK_TO_NEXT)
-                    .add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                    .add(COMMAND_SEEK_TO_PREVIOUS)
-                    .add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                    .build()
-            }
-
-            override fun isCommandAvailable(command: Int): Boolean {
-                return command == COMMAND_SEEK_TO_NEXT ||
-                       command == COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
-                       command == COMMAND_SEEK_TO_PREVIOUS ||
-                       command == COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ||
-                       super.isCommandAvailable(command)
-            }
 
             override fun hasNextMediaItem(): Boolean {
                 return true
@@ -283,7 +367,17 @@ class HarmonicastMediaService : MediaLibraryService() {
                 advance("skip")
             }
         }
+    @OptIn(UnstableApi::class)
+    override fun onCreate() {
+        super.onCreate()
+        api = AppStorage(getSharedPreferences("harmonicast", Context.MODE_PRIVATE), this)
+        core = harmonicastCore(api)
+        AcquisitionRuntime.get(this).start()
+
+        val exoPlayer = buildPlayer(true)
         player = exoPlayer
+        observePlayer(exoPlayer)
+        val forwardingPlayer = sessionPlayer(exoPlayer)
         cacheConnectivity.registerDefaultNetworkCallback(cacheNetworkCallback)
         carConnection = androidx.car.app.connection.CarConnection(this)
         carConnection.type.observeForever(carConnectionObserver)
@@ -336,14 +430,10 @@ class HarmonicastMediaService : MediaLibraryService() {
                 val availablePlayerCommands = ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
                     .add(Player.COMMAND_PLAY_PAUSE)
                     .add(Player.COMMAND_STOP)
-                    .add(Player.COMMAND_SEEK_TO_NEXT)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                     .add(Player.COMMAND_GET_METADATA)
-                    .add(Player.COMMAND_GET_TIMELINE)
                     .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
                     .build()
+                    .withQueueControls()
 
                 return ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(availableSessionCommands)
@@ -390,6 +480,17 @@ class HarmonicastMediaService : MediaLibraryService() {
                 pageSize: Int,
                 params: LibraryParams?
             ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+                if (page < 0 || pageSize <= 0) {
+                    return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+                }
+                // The host can page inside any folder, including a "More"
+                // folder. Slice after building the absolute playback handles.
+                // Legacy clients may request Int.MAX_VALUE rows at once.
+                fun browsePage(items: List<MediaItem>): LibraryResult<ImmutableList<MediaItem>> {
+                    val start = minOf(items.size.toLong(), page.toLong() * pageSize)
+                    val end = minOf(items.size.toLong(), start + pageSize)
+                    return LibraryResult.ofItemList(items.subList(start.toInt(), end.toInt()), params)
+                }
                 if (parentId == ROOT_ID) {
                     val items = listOf(
                         MediaItem.Builder().setMediaId(HOME_ID).setMediaMetadata(
@@ -413,18 +514,27 @@ class HarmonicastMediaService : MediaLibraryService() {
                             MediaMetadata.Builder().setTitle("Library").setIsBrowsable(true).setIsPlayable(false)
                                 .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).build()).build()
                     ) else emptyList()
-                    return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(items + libraryRoot), params))
+                    return Futures.immediateFuture(browsePage(items + libraryRoot))
                 }
                 if (parentId == HOME_ID) {
                     val actions = listOf(playlistActionItem(SHUFFLE_LIBRARY_ID, MixDiscovery.SHUFFLE.title),
                         playlistActionItem(PLAY_RANDOM_ID, "Play automatic mix"))
-                    return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(actions), params))
+                    return Futures.immediateFuture(browsePage(actions))
                 }
                 if (AutoLibraryBrowser.handles(parentId)) {
                     return scope.future {
                         try {
-                            val nodes = AutoLibraryBrowser(core.library).children(parentId)
-                            val items = nodes.map { node -> node.song?.let(::createMediaItem) ?: MediaItem.Builder()
+                            val active = core
+                            val nodes = AutoLibraryBrowser(active.library).children(parentId)
+                            check(active === core)
+                            val album = AutoLibraryBrowser.albumId(parentId)
+                            val actions = if (album != null && nodes.isNotEmpty()) collectionActions(AutoCollection.ALBUM, album)
+                                else emptyList()
+                            val items = actions + nodes.mapIndexed { index, node -> node.song?.let { song ->
+                                val track = createMediaItem(song)
+                                if (album == null) track else track.buildUpon()
+                                    .setMediaId(AutoCollection.ALBUM.from(album, PlaylistStart(index, song.id))).build()
+                            } ?: MediaItem.Builder()
                                 .setMediaId(SessionMediaItems.id(node.id)).setMediaMetadata(MediaMetadata.Builder().setTitle(SessionMediaItems.text(node.title))
                                     .setSubtitle(SessionMediaItems.text(node.subtitle)).setIsBrowsable(true).setIsPlayable(false)
                                     .setExtras(Bundle().apply {
@@ -433,56 +543,94 @@ class HarmonicastMediaService : MediaLibraryService() {
                                     })
                                     .setArtworkUri(MediaArtworkProvider.uri(this@HarmonicastMediaService, node.artwork))
                                     .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).build()).build() }
-                            LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
-                        } catch (_: Exception) { LibraryResult.ofError(SessionError.ERROR_UNKNOWN) }
+                            browsePage(items)
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { LibraryResult.ofError(SessionError.ERROR_UNKNOWN) }
                     }
                 }
-                if (parentId == QUEUE_ID) {
+                if (parentId == QUEUE_ID || parentId.startsWith(QUEUE_PAGE_PREFIX)) {
                     return scope.future {
                         try {
-                            val items = fetchQueueSongs().map(::createMediaItem)
-                            LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
-                        } catch (e: Exception) {
-                            Log.e("HarmonicastMedia", "Get children failed", e)
-                            LibraryResult.ofError(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED)
-                        }
+                            val active = core
+                            val view = active.queue.view()
+                            check(active === core)
+                            val start = if (parentId == QUEUE_ID) 0 else
+                                parentId.removePrefix(QUEUE_PAGE_PREFIX).toInt().also { require(it >= 0) }
+                            val end = minOf(view.songs.size.toLong(), start.toLong() + 100).toInt()
+                            val items = buildList {
+                                for (index in start until end) add(queueBrowserItem(view, index))
+                                if (end < view.songs.size) add(MediaItem.Builder().setMediaId(QUEUE_PAGE_PREFIX + end)
+                                    .setMediaMetadata(MediaMetadata.Builder().setTitle("More queued tracks")
+                                        .setIsBrowsable(true).setIsPlayable(false)
+                                        .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).build()).build())
+                            }
+                            browsePage(items)
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { LibraryResult.ofError(SessionError.ERROR_BAD_VALUE) }
                     }
+                }
+                if (parentId.startsWith(SAVED_LIST_PREFIX)) {
+                    val list = savedSmartLists().firstOrNull { it.id == parentId.removePrefix(SAVED_LIST_PREFIX) }
+                        ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+                    val actions = collectionActions(AutoCollection.SMART, list.id)
+                    return Futures.immediateFuture(browsePage(actions))
                 }
                 if (parentId == PLAYLISTS_ID) {
                     return scope.future {
-                        try {
-                            val items = core.library.playlists().map { playlist ->
-                                MediaItem.Builder().setMediaId(SessionMediaItems.id(PLAYLIST_ID_PREFIX + encode(playlist.id))).setMediaMetadata(
-                                    MediaMetadata.Builder().setTitle(SessionMediaItems.text(playlist.title)).setDisplayTitle(SessionMediaItems.text(playlist.title))
-                                        .setSubtitle(if (playlist.trackCount > 0) "${playlist.trackCount} tracks" else "Playlist")
-                                        .setIsPlayable(false).setIsBrowsable(true)
-                                        .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST).build()
-                                ).build()
-                            }
-                            LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
-                        } catch (e: Exception) {
-                            Log.e("HarmonicastMedia", "Could not browse Plex playlists", e)
-                            LibraryResult.ofError(SessionError.ERROR_UNKNOWN)
+                        val active = core
+                        val remote = try { active.library.playlists() }
+                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) {
+                            Log.w("HarmonicastMedia", "Could not browse Plex playlists")
+                            null
                         }
+                        if (active !== core) return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                        val saved = savedSmartLists()
+                        if (remote == null && saved.isEmpty()) return@future LibraryResult.ofError(SessionError.ERROR_UNKNOWN)
+                        val items = saved.map { playlist ->
+                            playlistFolder(SAVED_LIST_PREFIX + playlist.id, playlist.name, "Harmonicast smart playlist")
+                        } + remote.orEmpty().map { playlist ->
+                            playlistFolder(PLAYLIST_ID_PREFIX + encode(playlist.id), playlist.title,
+                                if (playlist.trackCount > 0) "${playlist.trackCount} tracks" else "Playlist")
+                        }
+                        browsePage(items)
                     }
                 }
-                if (parentId.startsWith(PLAYLIST_ID_PREFIX)) {
+                if (parentId.startsWith(PLAYLIST_ID_PREFIX) || parentId.startsWith(PLAYLIST_PAGE_PREFIX)) {
                     return scope.future {
                         try {
-                            val playlistId = java.net.URLDecoder.decode(parentId.removePrefix(PLAYLIST_ID_PREFIX), "UTF-8")
-                            val tracks = core.library.playlistTracks(playlistId)
-                            val actions = listOf(
-                                playlistActionItem(PLAY_PLAYLIST_PREFIX + encode(playlistId), "Play playlist"),
-                                playlistActionItem(SHUFFLE_PLAYLIST_PREFIX + encode(playlistId), "Shuffle playlist"),
-                            )
-                            LibraryResult.ofItemList(ImmutableList.copyOf(actions + tracks.map(::createMediaItem)), params)
-                        } catch (e: Exception) {
-                            Log.e("HarmonicastMedia", "Could not browse Plex playlist tracks", e)
+                            val active = core
+                            val later = parentId.startsWith(PLAYLIST_PAGE_PREFIX)
+                            val raw = parentId.removePrefix(if (later) PLAYLIST_PAGE_PREFIX else PLAYLIST_ID_PREFIX)
+                            val offset = if (later) raw.substringBefore(':').toInt().also { require(it > 0) } else 0
+                            val playlistId = java.net.URLDecoder.decode(if (later) raw.substringAfter(':') else raw, "UTF-8")
+                            val result = active.library.playlistPage(playlistId, offset)
+                            check(active === core) { "Plex library changed" }
+                            val items = buildList {
+                                if (!later) addAll(collectionActions(AutoCollection.PLAYLIST, playlistId))
+                                result.tracks.forEachIndexed { index, song ->
+                                    val start = PlaylistStart(result.positions[index], song.id, result.occurrences.getOrNull(index)?.itemId)
+                                    val id = AutoCollection.PLAYLIST.from(playlistId, start)
+                                    add(createMediaItem(song).buildUpon().setMediaId(SessionMediaItems.id(id)).build())
+                                }
+                                result.nextOffset?.let { next ->
+                                    require(next > offset)
+                                    val id = PLAYLIST_PAGE_PREFIX + next + ":" + encode(playlistId)
+                                    add(MediaItem.Builder().setMediaId(SessionMediaItems.id(id)).setMediaMetadata(
+                                        MediaMetadata.Builder().setTitle("More tracks").setIsBrowsable(true).setIsPlayable(false)
+                                            .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).build()
+                                    ).build())
+                                }
+                            }
+                            browsePage(items)
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) {
+                            Log.w("HarmonicastMedia", "Could not browse Plex playlist tracks")
                             LibraryResult.ofError(SessionError.ERROR_UNKNOWN)
                         }
                     }
                 }
-                return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(), params))
+                return Futures.immediateFuture(browsePage(emptyList()))
             }
 
             override fun onGetItem(
@@ -508,6 +656,13 @@ class HarmonicastMediaService : MediaLibraryService() {
                 }
                 return scope.future {
                     try {
+                        if (mediaId.startsWith(QueueView.PREFIX)) {
+                            val active = core
+                            val view = active.queue.view()
+                            val index = view.indexOfRow(mediaId)
+                            if (index == null || active !== core) return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                            return@future LibraryResult.ofItem(queueBrowserItem(view, index), null)
+                        }
                         val current = core.playback.snapshot().nowPlaying.song
                         val song = current?.takeIf { it.id == mediaId }
                             ?: core.queue.songs().firstOrNull { it.id == mediaId }
@@ -526,21 +681,14 @@ class HarmonicastMediaService : MediaLibraryService() {
                 mediaItems: MutableList<MediaItem>
             ): ListenableFuture<MutableList<MediaItem>> {
                 Log.d("HarmonicastMedia", "onAddMediaItems: ${mediaItems.size} items")
-                if (mediaItems.any { it.mediaId.startsWith(PLAY_PLAYLIST_PREFIX) || it.mediaId.startsWith(SHUFFLE_PLAYLIST_PREFIX) }) {
+                if (mediaItems.any { AutoCollection.handles(it.mediaId) }) {
                     return Futures.immediateFuture(mediaItems.map { playlistActionItem(it.mediaId, SessionMediaItems.text(it.mediaMetadata.title?.toString().orEmpty())) }.toMutableList())
                 }
                 return scope.future {
-                    // Android Auto often sends only a media ID when a user
-                    // chooses an item from a browsed queue. Resolve it back
-                    // to the shared queue entry before building the playable
-                    // item; otherwise title, artist and cover art are lost
-                    // when now-playing is published.
-                    val queuedSongs = if (mediaItems.any {
-                        val title = it.mediaMetadata.title?.toString()
-                        title.isNullOrBlank() || title == it.mediaId
-                    }) {
-                        fetchQueueSongs().associateBy { it.id }
-                    } else emptyMap()
+                    // Legacy controllers may send the entire browsed item, or
+                    // only its ID. Never trust the controller's URI or metadata.
+                    val active = core
+                    val queuedSongs = active.queue.songs().asReversed().associateBy { it.id }
                     mediaItems.map { item ->
                         val query = item.requestMetadata.searchQuery
                         if (query != null) {
@@ -550,18 +698,9 @@ class HarmonicastMediaService : MediaLibraryService() {
                             requireNotNull(song) { "No music matched the voice request" }
                             return@map createMediaItem(song)
                         }
-                        val metadata = item.mediaMetadata
-                        val title = metadata.title?.toString()
-                        val needsResolution = title.isNullOrBlank() || title == item.mediaId
-                        val song = queuedSongs[item.mediaId]
-                            ?: (if (needsResolution) fetchPlexSong(item.mediaId) else null)
-                            ?: Song(
-                                item.mediaId,
-                                title.orEmpty().ifBlank { item.mediaId },
-                                metadata.artist?.toString().orEmpty(),
-                                metadata.albumTitle?.toString().orEmpty(),
-                            )
-                        createMediaItem(core.library.refreshLegacyArtist(song))
+                        val song = queuedSongs[item.mediaId] ?: fetchPlexSong(item.mediaId)
+                        check(active === core) { "Plex library changed" }
+                        createMediaItem(active.library.refreshLegacyArtist(requireNotNull(song) { "Track unavailable" }))
                     }.toMutableList()
                 }
             }
@@ -573,19 +712,34 @@ class HarmonicastMediaService : MediaLibraryService() {
                 startIndex: Int,
                 startPositionMs: Long,
             ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                replaceTransport()
+                return resolveSelection(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+                    .also { selectionRequest = it }
+            }
+
+            private fun resolveSelection(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                mediaItems: MutableList<MediaItem>,
+                startIndex: Int,
+                startPositionMs: Long,
+            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
                 val actionId = mediaItems.singleOrNull()?.mediaId.orEmpty()
                 val queueIndex = mediaItems.singleOrNull()?.requestMetadata?.extras?.getInt(EXTRA_QUEUE_INDEX, -1) ?: -1
-                if (queueIndex >= 0 || actionId == PLAY_RANDOM_ID || actionId == SHUFFLE_LIBRARY_ID ||
-                    actionId.startsWith(PLAY_PLAYLIST_PREFIX) || actionId.startsWith(SHUFFLE_PLAYLIST_PREFIX)) {
-                    restoreJob?.cancel()
-                }
-                if (queueIndex >= 0) return scope.future {
+                val row = actionId.startsWith(QueueView.PREFIX)
+                if (row || queueIndex >= 0) return scope.future {
                     val active = core
-                    val song = requireNotNull(active.queue.songs().getOrNull(queueIndex)?.takeIf { it.id == actionId }) {
+                    val view = active.queue.view()
+                    val index = if (row) requireNotNull(view.indexOfRow(actionId)) { "Queue changed. Select the track again." }
+                        else queueIndex
+                    val song = requireNotNull(view.songs.getOrNull(index)?.takeIf { row || it.id == actionId }) {
                         "Queue changed. Select the track again."
                     }
-                    val item = createMediaItem(active.library.refreshLegacyArtist(song))
-                    check(active === core && active.queue.removeAt(queueIndex, song)) { "Queue changed" }
+                    val playable = active.library.refreshLegacyArtist(song)
+                    check(active === core) { "Plex library changed" }
+                    val item = createMediaItem(playable)
+                    check(active.queue.removeAt(index, song, view.rowId(index))) { "Queue changed" }
+                    refreshAndroidAutoQueue(refreshBrowser = true)
                     playbackHistory.discardForward()
                     currentIsAuto.set(false)
                     MediaSession.MediaItemsWithStartPosition(listOf(item), 0, 0)
@@ -598,23 +752,20 @@ class HarmonicastMediaService : MediaLibraryService() {
                         MediaSession.MediaItemsWithStartPosition(item?.let(::listOf) ?: emptyList(), 0, 0)
                     }
                 }
-                if (actionId.startsWith(PLAY_PLAYLIST_PREFIX) || actionId.startsWith(SHUFFLE_PLAYLIST_PREFIX)) {
+                if (AutoCollection.handles(actionId)) {
                     return scope.future {
-                        val prefix = if (actionId.startsWith(SHUFFLE_PLAYLIST_PREFIX)) SHUFFLE_PLAYLIST_PREFIX else PLAY_PLAYLIST_PREFIX
-                        val playlistId = java.net.URLDecoder.decode(actionId.removePrefix(prefix), "UTF-8")
                         val active = core
-                        var tracks = active.library.playlistTracks(playlistId)
-                        check(active === core && tracks.isNotEmpty()) { "No playable tracks in this playlist" }
-                        if (prefix == SHUFFLE_PLAYLIST_PREFIX) tracks = tracks.shuffled()
+                        val size = AutoCollection.parse(actionId).enqueue(active, ::savedSmartLists) { active === core }
+                        check(active === core && size > 0) { "No playable tracks in this selection" }
+                        val (item, isAuto) = requireNotNull(nextPlayable(active)) { "No playable tracks in this selection" }
+                        check(active === core)
                         playbackHistory.discardForward()
-                        active.queue.replace(tracks.map { it.copy(isManual = true, isPlaylistTrack = true) })
-                        check(active === core) { "Plex library changed" }
-                        val selection = active.queue.dequeue()
-                        currentIsAuto.set(false)
-                        val item = selection.song?.let(::createMediaItem)
-                        MediaSession.MediaItemsWithStartPosition(item?.let(::listOf) ?: emptyList(), 0, 0)
+                        currentIsAuto.set(isAuto)
+                        refreshAndroidAutoQueue(refreshBrowser = true)
+                        MediaSession.MediaItemsWithStartPosition(listOf(item), 0, 0)
                     }
                 }
+                currentIsAuto.set(false)
                 return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
             }
 
@@ -743,6 +894,9 @@ class HarmonicastMediaService : MediaLibraryService() {
         }
 
         mediaLibrarySession = MediaLibrarySession.Builder(this, forwardingPlayer, callback).apply {
+            // Media3 routes its own notification and headset intents using
+            // the session's URI. Keep that route unique to this session.
+            setId(java.util.UUID.randomUUID().toString())
             if (sessionActivityPendingIntent != null) {
                 setSessionActivity(sessionActivityPendingIntent)
             }
@@ -750,11 +904,14 @@ class HarmonicastMediaService : MediaLibraryService() {
         }.build()
 
         Log.d("HarmonicastMedia", "Session built successfully")
-        restorePersonalPlaybackIfIdle()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        // System media-button intents continue through Media3's own path.
+        if (intent == null || !PlaybackServiceRequests.accepts(intent))
+            return super.onStartCommand(intent, flags, startId)
+        when (intent.action) {
+            PlaybackServiceRequests.ACTIVATE -> activatePlayback()
             TRANSFER_PLAYBACK_ACTION -> {
                 val participant = intent.getStringExtra("participant").orEmpty()
                 roomPlayers[participant]?.takeIf { roomShareState.value.enabled }?.let {
@@ -763,18 +920,20 @@ class HarmonicastMediaService : MediaLibraryService() {
             }
             TAKE_BACK_PLAYBACK_ACTION -> scope.launch { takeBackNativePlayback(true) }
             START_RANDOM_PLAYBACK_ACTION -> {
-                restoreJob?.cancel()
+                replaceTransport()
                 val requested = intent.getStringExtra(EXTRA_MIX_MODE)
                 val mode = MixDiscovery.entries.firstOrNull { it.name == requested } ?: MixPresetStore(api.storage).discovery
                 playbackHistory.discardForward()
-                advance("skip", startMix = mode)
+                advance("skip", startMix = mode, startPlayback = true)
             }
             START_COLLECTION_ACTION -> {
-                restoreJob?.cancel()
+                replaceTransport()
                 playbackHistory.discardForward()
-                advance("skip")
+                advance("skip", startPlayback = true)
             }
             SKIP_PLAYBACK_ACTION -> advance("skip")
+            RETRY_QUEUE_ACTION -> recovery.retryByTap()
+            TRANSITION_SETTINGS_ACTION -> transitions.settingsChanged()
             CACHE_SETTINGS_ACTION -> {
                 api.profile.personalSource?.let { api.offline?.resetCacheWork(it) }
                 scheduleQueueCache()
@@ -795,7 +954,8 @@ class HarmonicastMediaService : MediaLibraryService() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         manager.createNotificationChannel(android.app.NotificationChannel("native-output", "Playback on another device", android.app.NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 56, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val takeBack = PendingIntent.getService(this, 56, Intent(this, HarmonicastMediaService::class.java).setAction(TAKE_BACK_PLAYBACK_ACTION), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val takeBack = PendingIntent.getService(this, 56, PlaybackServiceRequests.create(this, TAKE_BACK_PLAYBACK_ACTION),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = android.app.Notification.Builder(this, "native-output")
             .setSmallIcon(android.R.drawable.ic_media_play).setContentTitle("Harmonicast")
             .setContentText("Playing through another device").setOngoing(true).setContentIntent(open)
@@ -833,6 +993,7 @@ class HarmonicastMediaService : MediaLibraryService() {
                 val playing = player.playWhenReady
                 nativeOutput = output
                 nativeParticipant = participant
+                transitions.reset()
                 player.pause()
                 player.stop()
                 stopPositionSaving()
@@ -870,8 +1031,7 @@ class HarmonicastMediaService : MediaLibraryService() {
         val saved = core.playback.snapshot().nowPlaying.song
         val song = if (saved?.id == item.mediaId) saved else core.library.track(item.mediaId)
             ?: Song(item.mediaId, metadata.title?.toString().orEmpty(), metadata.artist?.toString().orEmpty(), metadata.albumTitle?.toString().orEmpty())
-        core.playback.publish(song, output.playing, currentIsAuto.get())
-        core.playback.savePosition(output.position / 1000.0)
+        core.playback.publishAt(song, output.playing, currentIsAuto.get(), output.position / 1000.0)
         reportPlexPlaybackState()
     }
 
@@ -902,6 +1062,7 @@ class HarmonicastMediaService : MediaLibraryService() {
         } finally {
             nativeOutputBusy = false
             reportPlexPlaybackState()
+            transitions.schedule()
         }
     }
 
@@ -1064,7 +1225,9 @@ class HarmonicastMediaService : MediaLibraryService() {
     }
 
     private fun reloadProfile() {
-        restoreJob?.cancel()
+        replaceTransport()
+        transitions.reset()
+        statePublication?.cancel()
         autoSearches.values.forEach { it.clear() }
         autoSearches.clear()
         reportPlexPlaybackState(PlexPlaybackState.STOPPED)
@@ -1101,11 +1264,20 @@ class HarmonicastMediaService : MediaLibraryService() {
                 if (event == CoreEvent.FORCE_SKIP) {
                     advance("skip")
                 } else if (event == CoreEvent.CHANGED) {
-                    scope.launch { refreshCurrentRating() }
-                    scheduleQueueCache()
+                    scope.launch {
+                        if (generation != webSocketGeneration || webSocketStopped) return@launch
+                        refreshCurrentRating()
+                        scheduleQueueCache()
+                    }
                 } else if (event == CoreEvent.QUEUE_CHANGED) {
-                    refreshAndroidAutoQueue()
-                    scheduleQueueCache()
+                    scope.launch {
+                        if (generation != webSocketGeneration || webSocketStopped) return@launch
+                        if (recovery.waiting && core is LocalHarmonicastCore &&
+                            core.queue.songs().firstOrNull()?.isIndividualRequest == true) recovery.retryNow()
+                        transitions.queueChanged()
+                        refreshAndroidAutoQueue()
+                        scheduleQueueCache()
+                    }
                 } else if (event == CoreEvent.PLAYER_SESSION_CHANGED) {
                     scope.launch {
                         try {
@@ -1160,7 +1332,8 @@ class HarmonicastMediaService : MediaLibraryService() {
             try {
                 Log.d("HarmonicastMedia", "Android Auto connected — claiming playback")
                 core.playback.claim()
-                resumeSharedPlayback()
+                if (!activated) activatePlayback()
+                else if (player.currentMediaItem == null && restoreJob?.isActive != true) resumeSharedPlayback()
             } catch (e: Exception) {
                 Log.e("HarmonicastMedia", "Android Auto could not claim playback", e)
             }
@@ -1176,12 +1349,11 @@ class HarmonicastMediaService : MediaLibraryService() {
                 // Do not invalidate the browsed Request queue here. DHU
                 // reloads the current browse screen on every invalidation,
                 // which prevents scrolling while a live queue is changing.
-                // Its player “Up next” surface is independent and is kept
-                // current by the timeline update below. Explicit queue actions
+                // Explicit queue actions
                 // originating in Auto request one refresh so its cached
                 // browser list promptly reflects a deliberate add or clear.
                 if (refreshBrowser) {
-                    mediaLibrarySession?.notifyChildrenChanged(QUEUE_ID, songs.size, null)
+                    mediaLibrarySession?.notifyChildrenChanged(QUEUE_ID, minOf(101, songs.size), null)
                 }
             } catch (e: Exception) {
                 Log.e("HarmonicastMedia", "Failed to refresh Android Auto queue", e)
@@ -1189,12 +1361,16 @@ class HarmonicastMediaService : MediaLibraryService() {
         }
     }
 
+    private fun queueBrowserItem(view: QueueView, index: Int) =
+        createMediaItem(view.songs[index]).buildUpon().setMediaId(view.rowId(index)).build()
+
     private suspend fun fetchQueueSongs(): List<Song> = core.queue.songs()
 
     private suspend fun fetchPlexSong(id: String): Song? = try {
         core.library.track(id)
-    } catch (e: Exception) {
-        Log.w("HarmonicastMedia", "Could not resolve Plex metadata for $id", e)
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (e: Exception) {
+        Log.w("HarmonicastMedia", "Could not resolve Plex metadata (${e.javaClass.simpleName})")
         null
     }
 
@@ -1252,6 +1428,21 @@ class HarmonicastMediaService : MediaLibraryService() {
             .build(),
     )
 
+    private fun savedSmartLists(): List<SavedPlaylist> = api.profile.personalSource
+        ?.takeUnless { NearbyGuestParticipation.active }?.let { SmartPlaylistStore(api.storage, it).read() }.orEmpty()
+
+    private fun playlistFolder(id: String, title: String, subtitle: String) = MediaItem.Builder()
+        .setMediaId(SessionMediaItems.id(id))
+        .setMediaMetadata(MediaMetadata.Builder()
+            .setTitle(SessionMediaItems.text(title)).setDisplayTitle(SessionMediaItems.text(title))
+            .setSubtitle(subtitle).setIsPlayable(false).setIsBrowsable(true)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST).build()).build()
+
+    private fun collectionActions(kind: AutoCollection, id: String) = listOf(
+        playlistActionItem(kind.play(id), "Play ${kind.label}"),
+        playlistActionItem(kind.play(id, shuffle = true), "Shuffle ${kind.label}"),
+    )
+
     private fun playlistActionItem(id: String, title: String) = MediaItem.Builder()
         .setMediaId(SessionMediaItems.id(id))
         .setMediaMetadata(
@@ -1288,48 +1479,78 @@ class HarmonicastMediaService : MediaLibraryService() {
         mediaLibrarySession?.setCustomLayout(customLayout(radioQueueActive))
     }
 
-    /**
-     * The first item in the player timeline is already out of the shared
-     * queue. When ExoPlayer advances to its next item automatically, remove
-     * that matching head from Harmonicast, record the completed play, and let
-     * the resulting queue broadcast refresh the timeline again.
-     */
-    private fun consumeAutomaticQueueTransition(previous: MediaItem, current: MediaItem) {
-        scope.launch {
-            try {
-                recordPlaybackEvent(previous, "complete", 1.0)
+    private fun replaceTransport() {
+        recovery.reset()
+        activated = true
+        restoreJob?.cancel()
+        selectionRequest?.cancel(false)
+        selectionRequest = null
+        commands.reset()
+        transitions.cancelNext()
+        playbackHistory.discardForward()
+    }
 
-                val response = core.queue.dequeueWithAutomaticFallback()
-                val dequeued = response.song
-                if (dequeued?.id != current.mediaId) {
-                    Log.w("HarmonicastMedia", "Automatic transition did not match the shared queue head")
-                }
-                currentIsAuto.set(!response.isManual)
-                syncCurrentPlaybackState(player.isPlaying)
-            } catch (e: Exception) {
-                Log.e("HarmonicastMedia", "Failed to consume Android Auto queue transition", e)
-            }
+    /** Make the already-playing second decoder the sole owner of focus and controls. */
+    private fun adoptPlayer(handoff: AudioHandoff, skipped: Boolean = false) {
+        val old = player
+        val incoming = checkNotNull(handoff.player)
+        old.currentMediaItem?.let {
+            if (skipped) {
+                val progress = if (old.duration > 0) (old.currentPosition.toDouble() / old.duration).coerceIn(0.0, 1.0) else 0.0
+                recordPlaybackEvent(it, "skip", progress)
+                old.pause()
+            } else recordPlaybackEvent(it, "complete", 1.0)
         }
+        currentIsAuto.set(!handoff.selection.expected.isManual)
+        player = incoming
+        observePlayer(incoming)
+        mediaLibrarySession?.setPlayer(sessionPlayer(incoming))
+        old.setAudioAttributes(musicAttributes, false)
+        incoming.setAudioAttributes(musicAttributes, true)
+        acceptCurrentItem(incoming.currentMediaItem, handoff)
+        if (incoming.isPlaying) startPositionSaving() else stopPositionSaving()
+        // Let Media3 finish dispatching the outgoing player's final callbacks.
+        scope.launch { old.release() }
+    }
+
+    private fun acceptCurrentItem(item: MediaItem?, handoff: AudioHandoff? = null) {
+        recovery.reset()
+        currentJoin.value = handoff?.join
+        occurrence++
+        previousMediaItem = item
+        if (item != null) playbackHistory.record(replaying ?: HistoryItem(item, currentIsAuto.get(), occurrence))
+        replaying = null
+        transitions.trackChanged(handoff?.level)
+        updateCustomLayout(radioQueueActive)
+        syncCurrentPlaybackState(player.isPlaying)
+        scheduleQueueCache()
+    }
+
+    private fun localSong(item: MediaItem): Song {
+        val metadata = item.mediaMetadata
+        return (item.localConfiguration?.tag as? Song)?.takeIf { it.id == item.mediaId } ?:
+            Song(item.mediaId, metadata.title?.toString().orEmpty(), metadata.artist?.toString().orEmpty(),
+                metadata.albumTitle?.toString().orEmpty(), duration = ((metadata.extras?.getLong("harmonicast.durationMs") ?: 0L) / 1000).toInt(),
+                coverArt = metadata.extras?.getString("harmonicast.coverArt").orEmpty(),
+                artworkUri = MediaArtworkProvider.source(this, metadata.artworkUri), albumArtist = metadata.albumArtist?.toString())
     }
 
     private fun syncCurrentPlaybackState(isPlaying: Boolean) {
         reportPlexPlaybackState()
+        statePublication?.cancel()
         if (nativeOutput != null) return
         val item = player.currentMediaItem ?: return
-        val songId = item.mediaId
-        val title = item.mediaMetadata.title?.toString() ?: ""
-        val artist = item.mediaMetadata.artist?.toString() ?: ""
-        val album = item.mediaMetadata.albumTitle?.toString() ?: ""
-        val coverArt = item.mediaMetadata.extras?.getString("harmonicast.coverArt").orEmpty()
+        val song = localSong(item)
         val isAuto = currentIsAuto.get()
         val active = core
-        scope.launch {
+        val expected = occurrence
+        statePublication = scope.launch {
             try {
-                if (active !== core) return@launch
-                active.playback.publish(Song(songId, title, artist, album, coverArt = coverArt,
-                    artworkUri = MediaArtworkProvider.source(this@HarmonicastMediaService, item.mediaMetadata.artworkUri)), isPlaying, isAuto)
-            } catch (e: Exception) {
-                Log.e("HarmonicastMedia", "Failed to sync play state", e)
+                if (active !== core || expected != occurrence || nativeOutput != null) return@launch
+                active.playback.publishAt(song, isPlaying, isAuto, player.currentPosition / 1000.0)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                Log.w("HarmonicastMedia", "Failed to sync play state (${e.javaClass.simpleName})")
             }
         }
     }
@@ -1366,7 +1587,7 @@ class HarmonicastMediaService : MediaLibraryService() {
     }
 
     /** Sample on the player thread; deliver serially without holding up cached playback. */
-    private fun reportPlexPlaybackState(forceState: PlexPlaybackState? = null) {
+    private fun reportPlexPlaybackState(forceState: PlexPlaybackState? = null, finished: MediaItem? = null) {
         if (plexTimelineClosed || !::player.isInitialized || !::core.isInitialized) return
         val target = core.playback
         if (!target.canReportTimeline()) {
@@ -1378,8 +1599,8 @@ class HarmonicastMediaService : MediaLibraryService() {
             invalidatePlexTimeline()
             plexTimelineTarget = target
         }
-        if (forceState == null && (changingTrack || nativeOutputBusy)) return
-        val item = player.currentMediaItem
+        if (forceState == null && (commands.busy || nativeOutputBusy)) return
+        val item = finished ?: player.currentMediaItem
         val output = nativeOutput
         val state = forceState ?: when {
             item == null -> PlexPlaybackState.STOPPED
@@ -1388,10 +1609,10 @@ class HarmonicastMediaService : MediaLibraryService() {
             player.isPlaying -> PlexPlaybackState.PLAYING
             else -> PlexPlaybackState.PAUSED
         }
-        val duration = player.duration.takeIf { it > 0 }
+        val duration = player.duration.takeIf { finished == null && it > 0 }
             ?: item?.mediaMetadata?.extras?.getLong("harmonicast.durationMs") ?: 0L
         val updates = plexTimelineTracker.update(item?.mediaId, state,
-            output?.position ?: player.currentPosition, duration, android.os.SystemClock.elapsedRealtime())
+            if (finished != null) duration else output?.position ?: player.currentPosition, duration, android.os.SystemClock.elapsedRealtime())
         if (updates.isEmpty()) return
         if (plexTimelineWorker?.isActive != true) plexTimelineWorker = scope.launch {
             for ((epoch, queuedTarget, timeline) in plexTimelineUpdates) {
@@ -1413,6 +1634,7 @@ class HarmonicastMediaService : MediaLibraryService() {
 
     private fun playHistoryItem(item: HistoryItem, playWhenReady: Boolean) {
         currentIsAuto.set(item.isAuto)
+        replaying = item
         player.setMediaItem(item.mediaItem, 0)
         val output = nativeOutput
         if (output != null) output.load(item.mediaItem, 0, playWhenReady)
@@ -1421,8 +1643,11 @@ class HarmonicastMediaService : MediaLibraryService() {
     }
 
     private fun goBack(forcePrevious: Boolean = false) {
-        scope.launch {
-            if (changingTrack || player.currentMediaItem == null) return@launch
+        recovery.reset()
+        transitions.cancelNext()
+        commands.submit {
+            awaitSelection()
+            if (player.currentMediaItem == null) return@submit
             val previous = playbackHistory.previous(nativeOutput?.position ?: player.currentPosition, forcePrevious)
             if (previous == null) {
                 if (nativeOutput != null) nativeOutput?.seek(0) else player.seekTo(0)
@@ -1430,98 +1655,156 @@ class HarmonicastMediaService : MediaLibraryService() {
             } else {
                 playHistoryItem(previous, nativeOutput?.playing ?: player.playWhenReady)
             }
-            // Publish the reset immediately, including when playback is paused.
-            try {
-                core.playback.savePosition(0.0)
-            } catch (e: Exception) {
-                Log.e("HarmonicastMedia", "Failed to save previous-track position", e)
-            }
+            core.playback.savePosition(0.0)
         }
     }
 
-    private fun advance(reason: String, startMix: MixDiscovery? = null) {
-        scope.launch {
-            if (changingTrack) return@launch
-            changingTrack = true
-            val active = core
-            try {
+    private suspend fun awaitSelection() {
+        val pending = selectionRequest
+        if (pending != null && !pending.isDone) {
+            pending.await()
+            // Let the session apply the resolved item before relative transport.
+            kotlinx.coroutines.yield()
+        }
+    }
+
+    private fun advance(
+        reason: String,
+        startMix: MixDiscovery? = null,
+        retryAttempt: Int = 0,
+        startPlayback: Boolean = false,
+    ) {
+        // Room and guest callbacks can arrive on network threads.
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            scope.launch { advance(reason, startMix, retryAttempt, startPlayback) }
+            return
+        }
+        recovery.reset()
+        if (reason != "ended") restoreJob?.cancel()
+        if (reason == "skip" && !startPlayback) {
+            transitions.skipIntoBlend()?.let { handoff ->
                 reportPlexPlaybackState(PlexPlaybackState.STOPPED)
-                val currentMediaItem = player.currentMediaItem
-                if (currentMediaItem != null) {
-                    val progress = if (player.duration > 0) {
-                        ((nativeOutput?.position ?: player.currentPosition).toFloat() / player.duration).coerceIn(0f, 1f)
-                    } else 0f
-
-                    if (reason == "ended") {
-                        recordPlaybackEvent(currentMediaItem, "complete", 1.0)
-                    } else {
-                        recordPlaybackEvent(currentMediaItem, "skip", progress.toDouble())
-                    }
-                }
-
-                if (active !== core) return@launch
-                val replay = playbackHistory.next()
-                if (replay != null) {
-                    playHistoryItem(replay, playWhenReady = true)
-                    return@launch
-                }
-
-                val response = if (startMix != null) active.queue.startAutomaticMix(startMix) else active.queue.dequeueWithAutomaticFallback()
-                if (active !== core) return@launch
-                val song = response.song
-                if (song != null) {
-                    val mediaItem = createMediaItem(song)
-                    val isAuto = !response.isManual
-                    currentIsAuto.set(isAuto)
-                    active.playback.publish(song, isPlaying = true, isAutoQueue = isAuto)
-                    if (active !== core) return@launch
-                    // Keep the Media3 timeline to one current item. Its
-                    // legacy Android Auto Queue screen otherwise jumps to the
-                    // active item whenever Media3 republishes playback state.
-                    // The shared Request queue remains the authoritative list
-                    // of upcoming songs, and advance() loads its next song.
-                    player.setMediaItem(mediaItem, 0)
-                    val output = nativeOutput
-                    if (output != null) output.load(player.currentMediaItem!!, 0, true)
-                    else { player.prepare(); player.play() }
+                adoptPlayer(handoff, skipped = true)
+                return
+            }
+        }
+        val endedAt = occurrence
+        val pauseAtRequest = pauseGeneration
+        val prediction = transitions.cancelNext()
+        commands.submit {
+            awaitSelection()
+            if (reason == "ended" && occurrence != endedAt) return@submit
+            val active = core
+            val current = player.currentMediaItem
+            val position = nativeOutput?.position ?: player.currentPosition
+            val progress = if (player.duration > 0) (position.toDouble() / player.duration).coerceIn(0.0, 1.0) else 0.0
+            recovery.reset()
+            // The completion belongs to the outgoing occurrence. A failed
+            // lookup or a later Retry must not turn that completion into a skip.
+            if (current != null && reason == "ended") recordPlaybackEvent(current, "complete", 1.0)
+            val replay = playbackHistory.next()
+            val at = occurrence
+            val next = try {
+                if (replay == null) nextPlayable(active, startMix, prediction) else null
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                Log.w("HarmonicastMedia", "Next song unavailable (${e.javaClass.simpleName})")
+                val epoch = (active as? LocalHarmonicastCore)?.mixEpoch()
+                val natural = reason == "ended" && nativeOutput == null && player.playWhenReady
+                recovery.failed(e, if (natural) retryAttempt else null, current = {
+                    active === core && occurrence == at && pauseGeneration == pauseAtRequest &&
+                        (active as? LocalHarmonicastCore)?.mixEpoch() == epoch &&
+                        (!natural || (nativeOutput == null && !nativeOutputBusy && player.playWhenReady))
+                }) { advance(reason, retryAttempt = retryAttempt + 1, startPlayback = startPlayback) }
+                return@submit
+            }
+            currentCoroutineContext().ensureActive()
+            if (active !== core) return@submit
+            reportPlexPlaybackState(PlexPlaybackState.STOPPED)
+            if (current != null && reason != "ended") recordPlaybackEvent(current, "skip", progress)
+            // Browsing forward while paused must stay silent, including
+            // replay from history. Play/Shuffle and a fresh queue can start
+            // playback, unless a newer pause arrived during the lookup.
+            val output = nativeOutput
+            val keepPlaying = if (output == null) player.playWhenReady else output.playing || reason == "ended"
+            val play = pauseAtRequest == pauseGeneration && (startPlayback || current == null || keepPlaying)
+            if (replay != null) {
+                playHistoryItem(replay, playWhenReady = play)
+            } else if (next != null) {
+                val (item, automatic) = next
+                currentIsAuto.set(automatic)
+                player.setMediaItem(item, 0)
+                if (output != null) {
+                    output.load(item, 0, play)
+                    active.playback.publishAt(localSong(item), play, automatic, 0.0)
                 } else {
-                    currentIsAuto.set(false)
-                    core.playback.publish(null, isPlaying = false)
-                    nativeOutput?.play(false)
-                    player.stop()
+                    player.prepare()
+                    player.playWhenReady = play
                 }
-            } catch (e: Exception) {
-                Log.e("HarmonicastMedia", "advance failed (${e.javaClass.simpleName})", e)
-            } finally {
-                changingTrack = false
-                reportPlexPlaybackState()
+            } else {
+                currentIsAuto.set(false)
+                nativeOutput?.play(false)
+                player.stop()
+                player.clearMediaItems()
+                active.playback.publish(null, isPlaying = false)
             }
         }
     }
 
-    private fun hasLocalAudio(id: String): Boolean = api.profile.personalSource?.let { api.offline?.uri(it, id) } != null
+    /** Do not consume a request until a playable MediaItem exists and this
+     * command still owns the same queue. Network waits are never under the lock. */
+    private suspend fun nextPlayable(active: HarmonicastCore, startMix: MixDiscovery? = null,
+        prediction: PreparedTrack? = null): Pair<MediaItem, Boolean>? {
+        if (active !is LocalHarmonicastCore) {
+            val next = if (startMix != null) active.queue.startAutomaticMix(startMix) else active.queue.dequeueWithAutomaticFallback()
+            return next.song?.let { createMediaItem(it) to !next.isManual }
+        }
+        if (startMix != null) active.queue.resetAutomaticTail(startMix)
+        val epoch = active.mixEpoch()
+        var refilled = false
+        var ready = prediction?.takeIf { active.stillNext(it) }
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            if (active !== core || epoch != active.mixEpoch()) throw kotlinx.coroutines.CancellationException("Queue replaced")
+            val selected = ready ?: active.prepareNext(requirePlayable = true)
+            ready = null
+            currentCoroutineContext().ensureActive()
+            if (active !== core || epoch != active.mixEpoch()) throw kotlinx.coroutines.CancellationException("Queue replaced")
+            if (selected == null) {
+                if (refilled) return null
+                refilled = true
+                active.refillForPlayback(epoch)
+                continue
+            }
+            val item = createMediaItem(selected.song)
+            if (active.consumePrepared(selected)) return item to !selected.expected.isManual
+            // A writer either changed the head or is about to commit. Don't spin.
+            kotlinx.coroutines.yield()
+        }
+    }
 
-    private suspend fun recordPlaybackEvent(item: MediaItem, event: String, progress: Double) {
-        val metadata = item.mediaMetadata
+    private fun recordPlaybackEvent(item: MediaItem, event: String, progress: Double) {
+        // Moving on from an unavailable song says nothing about preference.
+        // Keep it out of skips and automatic rating adjustments until it plays.
+        if (recordedOccurrence == occurrence || event == "skip" && failedOccurrence == occurrence) return
+        recordedOccurrence = occurrence
         val eventCore = core
-        val song = Song(item.mediaId, metadata.title?.toString().orEmpty(),
-            metadata.artist?.toString().orEmpty(), metadata.albumTitle?.toString().orEmpty())
-        suspend fun record() {
+        val song = localSong(item)
+        // Record locally before the next selection. A Plex rating write may
+        // suspend, but must never hold a decoder boundary or a transport tap.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try { eventCore.playback.recordEvent(song, event, progress) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { Log.w("HarmonicastMedia", "Failed to record $event (${e.javaClass.simpleName})") }
         }
-        // Cached playback must not wait on rating writes over a patchy connection.
-        if (hasLocalAudio(item.mediaId)) scope.launch { record() } else record()
     }
 
     /** Enables the shared auto queue and returns its next playable track. */
     private suspend fun dequeueRandomItem(startMix: MixDiscovery? = null): MediaItem? = try {
         val active = core
-        val response = if (startMix != null) active.queue.startAutomaticMix(startMix) else active.queue.dequeueWithAutomaticFallback()
-        response.song?.takeIf { active === core }?.let { next ->
-            currentIsAuto.set(!response.isManual)
-            createMediaItem(next)
+        nextPlayable(active, startMix)?.takeIf { active === core }?.let { (item, isAuto) ->
+            currentIsAuto.set(isAuto)
+            item
         }
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -1530,7 +1813,13 @@ class HarmonicastMediaService : MediaLibraryService() {
         null
     }
 
-    /** Restore the persisted personal track, or start the weighted mix when none exists. */
+    private fun activatePlayback() {
+        if (activated) return
+        activated = true
+        restorePersonalPlaybackIfIdle()
+    }
+
+    /** Restore the persisted personal track, or start the selected mix when none exists. */
     private fun restorePersonalPlaybackIfIdle() {
         if (api.profile.mode != HomeMode.PERSONAL_PLEX) return
         restoreJob?.cancel()
@@ -1555,13 +1844,10 @@ class HarmonicastMediaService : MediaLibraryService() {
                         return@launch
                     }
                 }
-                val response = core.queue.dequeueWithAutomaticFallback()
+                val (item, isAuto) = nextPlayable(core) ?: return@launch
                 if (!isActive || player.currentMediaItem != null) return@launch
-                val song = response.song ?: return@launch
-                val isAuto = !response.isManual
                 currentIsAuto.set(isAuto)
-                core.playback.publish(song, isPlaying = true, isAutoQueue = isAuto)
-                player.setMediaItem(createMediaItem(song), 0)
+                player.setMediaItem(item, 0)
                 player.prepare()
                 player.play()
                 Log.d("HarmonicastMedia", "Started personal automatic queue")
@@ -1585,15 +1871,25 @@ class HarmonicastMediaService : MediaLibraryService() {
             try {
                 if (captured !== core || !captured.playback.isActivePlayer()) return@launch
                 val state = captured.playback.snapshot()
-                val queue = listOfNotNull(state.nowPlaying.song) + captured.queue.songs()
+                val waiting = captured.queue.songs()
+                val pages = PlaylistPages.read(api.storage)
+                val boundary = pages.segments.firstOrNull()?.let { pages.boundary(waiting, it) }
+                // Do not download later albums out of order across a page that
+                // hasn't been expanded yet. Fetch the next IDs before that gap.
+                val queue = listOfNotNull(state.nowPlaying.song) + waiting.take(boundary ?: waiting.size)
                 kotlinx.coroutines.withContext(Dispatchers.IO) { store.syncQueueCache(source, queue) }
-                // Keep the automatic tail full while connected. Explicit requests
-                // retain their order, and Artist Radio keeps its separate continuity.
-                if (store.cacheSettings.enabled && store.connected() && state.isAutoQueue &&
-                    api.storage.read("local.offlinePlayback") != "true" && api.storage.read("local.radioActive") != "true" &&
-                    queueRefillJob?.isActive != true) {
+                val cache = store.cacheSettings
+                val ahead = if (cache.enabled) cache.count else 3
+                val playlist = boundary != null && boundary <= ahead && state.nowPlaying.isPlaying
+                val automatic = boundary == null && !pages.finite && cache.enabled && state.isAutoQueue &&
+                    api.storage.read("local.radioActive") != "true"
+                if (captured === core && (playlist || automatic) && store.connected() &&
+                    api.storage.read("local.offlinePlayback") != "true" && queueRefillJob?.isActive != true) {
                     queueRefillJob = scope.launch {
-                        try { captured.queue.enableAutomaticPlayback() }
+                        try {
+                            if (playlist) captured.queue.prefetchPlaylist(ahead)
+                            else captured.queue.enableAutomaticPlayback()
+                        }
                         catch (e: kotlinx.coroutines.CancellationException) { throw e }
                         catch (e: Exception) { Log.w("HarmonicastCache", "Queue top-up waits for Plex (${e.javaClass.simpleName})") }
                     }
@@ -1607,16 +1903,32 @@ class HarmonicastMediaService : MediaLibraryService() {
         this, song, core.library.streamUrl(song), core.library.artworkUrl(song),
     )
 
+    override fun onBind(intent: Intent?): android.os.IBinder? {
+        // Legacy Android Auto browsers need a binder before the authenticated
+        // controller exists. Media3 looks it up synchronously during onBind.
+        bindingLegacyBrowser = intent?.action == android.service.media.MediaBrowserService.SERVICE_INTERFACE
+        return try {
+            super.onBind(intent)
+        } finally {
+            bindingLegacyBrowser = false
+        }
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
-        // Media3's legacy onBind uses an anonymous placeholder before the actual browser is known.
-        // This permits selecting the binder only; onConnect authenticates the real caller afterward.
-        val allowed = MediaControllerAccess.legacySessionLookup(controllerInfo) ||
+        // A button for a stale or missing session also triggers an anonymous
+        // lookup. Unlike a browser bind it never reaches onConnect. The live
+        // session's own pending intents already route directly through Media3.
+        val allowed = (bindingLegacyBrowser && MediaControllerAccess.legacySessionLookup(controllerInfo)) ||
             MediaControllerAccess.allowed(this, controllerInfo)
         if (!allowed) Log.i("HarmonicastMedia", "Denied session ${controllerInfo.packageName} uid=${controllerInfo.uid}")
         return mediaLibrarySession.takeIf { allowed }
     }
 
     override fun onDestroy() {
+        currentJoin.value = null
+        replaceTransport()
+        transitions.reset()
+        statePublication?.cancel()
         autoSearches.values.forEach { it.clear() }
         autoSearches.clear()
         reportPlexPlaybackState(PlexPlaybackState.STOPPED)

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -138,11 +139,17 @@ private val LocalBrowsePages = staticCompositionLocalOf<MutableMap<String, Colle
                         when {
                             entry?.kind == BrowseKind.ARTISTS -> CollectionBrowser(vm, library, wide, entry, { stack.add(it) }) { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
                             entry != null -> AlbumPage(vm, library, entry) { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
-                            route == "Home" -> DiscoveryHome(vm, library, wide, { stack.add(it) }, { navigate("Library") }, { navigate("Player") }, { navigate("Downloads") })
+                            route == "Home" -> DiscoveryHome(vm, library, wide, { stack.add(it) }, { navigate("Library") }, { navigate("Player") }, { navigate("Downloads") }, ::navigate)
+                            route in listOf("Artist mix", "Album mix", "Sonic journey") ->
+                                DiscoveryBuilder(vm, route == "Sonic journey", { navigate("Home") }, { navigate("Player") },
+                                    albums = route == "Album mix")
                             route == "Downloads" -> OfflineScreen(vm) { navigate("Home") }
                             route == "Library" -> CollectionBrowser(vm, library, wide, null, { stack.add(it) }) {}
                             route == "Search" -> Search(vm) { stack.add(it) }
-                            route == "Queue" -> Queue(vm)
+                            route == "Queue" -> Queue(vm) { navigate("Shuffle report") }
+                            route == "Listening" || route == "Shuffle report" ->
+                                ListeningScreen(vm, library, route == "Shuffle report",
+                                    { navigate(if (route == "Shuffle report") "Queue" else "Home") }, { navigate("Player") })
                             route == "Settings" -> SettingsScreen(vm, onBack = { closeAuxiliary() }, onRooms = { openRooms() }, session = settingsSession, isActive = route == screenKey)
                             route == "Rooms" -> RoomsScreen(vm, onBack = { closeAuxiliary() }, isActive = route == screenKey)
                             route == "Player" -> NocturnePlayer(vm) { vm.query = it; vm.search(); navigate("Search") }
@@ -156,8 +163,14 @@ private val LocalBrowsePages = staticCompositionLocalOf<MutableMap<String, Colle
                 destinations.forEach { (name, icon) -> NavigationBarItem(selected = destination == name,
                     onClick = { navigate(name) }, icon = { Icon(icon, name) }, label = { Text(name, fontSize = 11.sp) }) }
             }
-            val message = vm.error.ifBlank { vm.notice }.ifBlank { vm.automaticMixStatus }
-            if (message.isNotBlank()) Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = colors.primary, maxLines = 2, fontSize = 12.sp)
+            val waiting = if (vm.isActivePlayer && vm.isPersonalMode && !vm.nearbyRoomState.connected)
+                HarmonicastMediaService.queueNotice.value else ""
+            val message = vm.error.ifBlank { vm.notice }.ifBlank { waiting }.ifBlank { vm.automaticMixStatus }
+            if (message.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(message, Modifier.weight(1f).padding(vertical = 4.dp), color = colors.primary, maxLines = 2, fontSize = 12.sp)
+                if (message == waiting) TextButton(onClick = vm::retryQueue, modifier = Modifier.tvFocusFeedback()) { Text("Retry") }
+            }
         }
         }
     }
@@ -187,7 +200,7 @@ private val LocalBrowsePages = staticCompositionLocalOf<MutableMap<String, Colle
     Text(text, modifier, fontFamily = FontFamily.Serif, fontSize = 30.sp, lineHeight = 36.sp, color = MaterialTheme.colorScheme.onSurface)
 }
 
-@Composable private fun DiscoveryHome(vm: HarmonicastViewModel, library: MusicLibrary, wide: Boolean, open: (LibraryEntry) -> Unit, collection: () -> Unit, player: () -> Unit, downloads: () -> Unit) {
+@Composable private fun DiscoveryHome(vm: HarmonicastViewModel, library: MusicLibrary, wide: Boolean, open: (LibraryEntry) -> Unit, collection: () -> Unit, player: () -> Unit, downloads: () -> Unit, navigate: (String) -> Unit) {
     LazyColumn(contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -203,6 +216,22 @@ private val LocalBrowsePages = staticCompositionLocalOf<MutableMap<String, Colle
                     Icon(Icons.Default.Shuffle, null)
                     Spacer(Modifier.width(8.dp))
                     Text(MixDiscovery.SHUFFLE.title)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = { navigate("Artist mix") }, modifier = Modifier.weight(1f).tvFocusFeedback()) {
+                        Text("Artist mix")
+                    }
+                    OutlinedButton(onClick = { navigate("Album mix") }, modifier = Modifier.weight(1f).tvFocusFeedback()) {
+                        Text("Album mix")
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = { navigate("Sonic journey") }, modifier = Modifier.weight(1f).tvFocusFeedback()) {
+                        Text("Sonic journey")
+                    }
+                    OutlinedButton(onClick = { navigate("Listening") }, modifier = Modifier.weight(1f).tvFocusFeedback()) {
+                        Text("Listening stats")
+                    }
                 }
                 val mixes = MixDiscovery.entries.filterNot { it == MixDiscovery.SHUFFLE }
                 mixes.chunked(if (wide) 4 else 2).forEach { row ->
@@ -383,10 +412,11 @@ private val LocalBrowsePages = staticCompositionLocalOf<MutableMap<String, Colle
             }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (parent == null) listOf("Albums", "Artists", "Playlists").forEach { label ->
+            if (parent == null) listOf("Albums", "Artists", "Playlists", "Smart").forEach { label ->
                 FilterChip(selected = category == label, onClick = { category = label }, label = { Text(label) }, modifier = Modifier.tvFocusFeedback())
             }
         }
+        if (category == "Smart" && parent == null) { SmartPlaylistScreen(vm, library); return@Column }
         if (category == "Playlists" && parent == null) { NocturnePlaylists(vm, library); return@Column }
         if (parent == null) Row(verticalAlignment = Alignment.CenterVertically) {
             RemoteTextField(draftQuery, { draftQuery = it }, singleLine = true, label = { Text("Find ${category.lowercase()}") },
@@ -469,6 +499,7 @@ private val LocalBrowsePages = staticCompositionLocalOf<MutableMap<String, Colle
                 AsyncImage(entry.artwork, entry.title, Modifier.size(if (wide) 150.dp else 180.dp).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentScale = ContentScale.Crop)
             }
             val details: @Composable () -> Unit = {
+                CollectionProgress(vm)
                 AlbumInformation(vm, entry, result)
             }
             if (wide) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -479,7 +510,12 @@ private val LocalBrowsePages = staticCompositionLocalOf<MutableMap<String, Colle
             result == null -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             result!!.isFailure -> item { RetryMessage { attempt++ } }
             result!!.getOrThrow().isEmpty() -> item { Text("No tracks in this album.") }
-            else -> items(result!!.getOrThrow(), key = { it.id }) { song -> SongRow(vm, song, true) }
+            else -> {
+                val tracks = result!!.getOrThrow()
+                itemsIndexed(tracks, key = { index, song -> "$index:${song.id}" }) { index, song ->
+                    SongRow(vm, song, true) { vm.loadAlbum(entry, PlaylistAction.PLAY, tracks.drop(index)) }
+                }
+            }
         }
     }
 }
@@ -490,13 +526,13 @@ private val LocalBrowsePages = staticCompositionLocalOf<MutableMap<String, Colle
         Text(entry.subtitle, color = MaterialTheme.colorScheme.primary)
         Text(listOfNotNull(entry.year?.toString(), result?.getOrNull()?.let { "${it.size} ${if (it.size == 1) "track" else "tracks"}" }).joinToString(" · "), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(onClick = { vm.loadAlbum(entry, PlaylistAction.PLAY) }, enabled = vm.isActivePlayer && result?.isSuccess == true, modifier = Modifier.tvFocusFeedback()) { Icon(Icons.Default.PlayArrow, null); Text("Play album") }
-            OutlinedButton(onClick = { vm.loadAlbum(entry, PlaylistAction.SHUFFLE) }, enabled = vm.isActivePlayer && result?.isSuccess == true, modifier = Modifier.tvFocusFeedback()) { Text("Shuffle") }
+            Button(onClick = { vm.loadAlbum(entry, PlaylistAction.PLAY, result?.getOrNull()) }, enabled = vm.isActivePlayer && vm.collectionProgress.isEmpty() && result?.isSuccess == true, modifier = Modifier.tvFocusFeedback()) { Icon(Icons.Default.PlayArrow, null); Text("Play album") }
+            OutlinedButton(onClick = { vm.loadAlbum(entry, PlaylistAction.SHUFFLE, result?.getOrNull()) }, enabled = vm.isActivePlayer && vm.collectionProgress.isEmpty() && result?.isSuccess == true, modifier = Modifier.tvFocusFeedback()) { Text("Shuffle") }
         }
         TextButton(onClick = { vm.downloadSongs(result?.getOrNull().orEmpty()) }, enabled = result?.isSuccess == true && !vm.nearbyRoomState.connected, modifier = Modifier.tvFocusFeedback()) { Text("Download album") }
         Row {
-            TextButton(onClick = { vm.loadAlbum(entry, PlaylistAction.NEXT) }, enabled = vm.isActivePlayer && result?.isSuccess == true, modifier = Modifier.tvFocusFeedback()) { Text("Play next") }
-            TextButton(onClick = { vm.loadAlbum(entry, PlaylistAction.QUEUE) }, enabled = vm.isActivePlayer && result?.isSuccess == true, modifier = Modifier.tvFocusFeedback()) { Text("Add to queue") }
+            TextButton(onClick = { vm.loadAlbum(entry, PlaylistAction.NEXT, result?.getOrNull()) }, enabled = vm.isActivePlayer && vm.collectionProgress.isEmpty() && result?.isSuccess == true, modifier = Modifier.tvFocusFeedback()) { Text("Play next") }
+            TextButton(onClick = { vm.loadAlbum(entry, PlaylistAction.QUEUE, result?.getOrNull()) }, enabled = vm.isActivePlayer && vm.collectionProgress.isEmpty() && result?.isSuccess == true, modifier = Modifier.tvFocusFeedback()) { Text("Add to queue") }
         }
     }
 }

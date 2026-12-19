@@ -5,6 +5,40 @@ December 18, 2026 · Baseline Android v1.1.31 (96), GitHub main at `46fa93c`
 The audit used a debug build based on v1.1.31. The [v1.1.32 release notes](../RELEASES.md)
 cover the subsequent signed build for testing on a device.
 
+## Follow-up in v1.1.33-preview
+
+The rest of this document records the original audit and v1.1.32 behavior.
+The [smart playback guide](SMART_PLAYBACK.md) describes the subsequent
+implementation in the prerelease. See [Android validation](ANDROID_VALIDATION.md)
+for the exact build, tests and remaining device checks.
+
+- Relative transport commands now run in order. The service checks the identity
+  of each queued occurrence again before a gapless transition or mix can take
+  it. Choosing a new song cancels old transport work. A failed lookup can be
+  retried without dropping the pending request.
+- Preparing a decoder could disable Previous on a connected controller.
+  The service now keeps its own queue controls available after track changes.
+  Car browse responses also respect the requested page size, including
+  smaller pages inside the queue and long playlists.
+- Phone and TV searches can page through each personal index. Long playlists
+  retain order across pages. Saved smart lists and ordinary playlists can
+  start from a selected result. Voice and Android Auto searches remain bounded.
+- A sparse shuffle that finds nothing in the initial batch can now check the
+  rest of the permutation with compact metadata pages for libraries of up to
+  100,000 tracks. Larger libraries retain the bounded scan. The shuffle report
+  separates positions checked, queued picks and exclusions. Listening stats
+  cover actual completions and skips.
+- Smart transitions use Plex loudness analysis when available. Album playback
+  stays in sequence, and volume leveling is optional. No server-side analysis
+  job, media conversion or changes to the library are required.
+- Sonic journeys can insert connecting songs before the exact next queue
+  entry. A new request takes priority. The preview shows how much music the
+  path would add and checks the destination again before inserting anything.
+- Leaving an unavailable track no longer counts as a skip for history or
+  automatic ratings. Retry reopens that track. A media button from a stale
+  session can no longer advance the current queue via the anonymous
+  [legacy browser lookup](security/media-session-p0-2026-09-20.md).
+
 ## What made random feel narrow
 
 There was no equal-probability, whole-library action. The automatic mix tries to fill eight out of ten slots from rated tracks by default. It then gives higher ratings more weight and spreads albums. With only 5% of a collection rated, 80% of slots directed to that group would give a typical rated track **76 times** the opportunity of an unrated track before rating weights, album spacing and exclusions. The percentages in this example are hypothetical.
@@ -59,11 +93,25 @@ These figures describe the fixture. The actual proportion of rated music, repeat
 
 The artwork provider exports read-only image handles and converts them to JPEG. The media browser checks controller access, but service start actions use a separate path. Review those actions before a wider release. The native room handoff also holds a wake lock with no timeout. Test long handoffs, disconnects and battery use before changing that behavior. The ViewModel receives the application context at the current call site. A generic context field still triggers lint. Other warnings include dependency versions, optional hardware declarations, old XML layouts, drawables and unused resources.
 
-## Plexamp comparison
+## Plexamp comparison after the preview changes
 
-[Plex's current feature list](https://www.plex.tv/plexamp/) covers multiple platforms and subscription tiers. This comparison focuses on music discovery and library control.
+[Plex’s feature list](https://www.plex.tv/plexamp/) spans multiple platforms
+and subscription tiers. The table compares everyday Android listening tasks
+with the Android preview. Similar controls do not establish identical audio
+results or recommendations.
 
-| Capability | Harmonicast today | Priority |
+| Listening task | What the preview supports | What remains |
+| --- | --- | --- |
+| Let music flow | Smart overlap based on measured intros and endings, gapless ordered albums and optional gain leveling | Verify how the transitions sound on the phone, including Bluetooth, audio interruptions and screen-off operation. |
+| Discover music | Whole-library shuffle, weighted mixes, separate Artist and Sonic Radio, a three-song detour, mixes from 2–8 artists or albums, and sonic journeys between two picks or into the queue | The preview does not cover the full Guest DJ range, Sonic Sage or continuous Album Radio. [Plex sonic analysis](https://support.plex.tv/articles/sonic-analysis-music/) is needed for sonic routes. |
+| Keep control of the queue | Stable entries for repeated songs, ordered transport actions, request priority, retries, and playback from a chosen collection row | Test hardware controls and reconnects in the car. A paused or interrupted blend needs a real-device check. |
+| Find and organize songs | Personal search with more pages, advanced filters, local smart playlists and owner edits to manual Plex playlists | Saved rules stay on this device. Validate edits on a disposable playlist. In-car, guest and voice searches stay bounded. |
+| Understand selections | Selection reasons, recent history, weekly trends and a shuffle eligibility report | History is limited to 500 events on this device. It cannot reconstruct listening across all Plex clients. |
+| Use other outputs | Android Auto, TV, room sharing, receiver transfer, downloaded music and a rolling cache | This preview does not add lyrics, Chromecast, AirPlay or desktop clients. |
+
+### Original assessment at v1.1.32
+
+| Capability | Harmonicast v1.1.32 | Priority at initial review |
 | --- | --- | --- |
 | Shuffle, stations, autoplay | Separate library shuffle, weighted mixes, rediscovery modes, Artist Radio and automatic continuation. | Verify long sessions on a real large library first. |
 | Library and playlist control | Browse Plex playlists, play or queue collections and individual tracks. No equivalent in-app smart playlist builder. | Add filterable song browsing and saved rules with a visible matching-track count. |

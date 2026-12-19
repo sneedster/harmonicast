@@ -32,6 +32,8 @@ internal class PlaybackHistory<T>(private val capacity: Int = 100) {
         while (items.lastIndex > index) items.removeAt(items.lastIndex)
     }
 
+    val hasForward: Boolean get() = index < items.lastIndex
+
     /** Null means continue with the shared queue. */
     fun next(): T? = if (index < items.lastIndex) items[++index] else null
 }

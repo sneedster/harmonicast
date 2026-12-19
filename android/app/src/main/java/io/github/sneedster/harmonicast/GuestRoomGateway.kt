@@ -282,6 +282,7 @@ class GuestRoomRouter internal constructor(
         }
         val response = try {
             when (request.method to request.path) {
+                "GET" to "/v1/display/levels" -> json(200, JSONArray(DemoAudio.displayBands()))
                 "GET" to "/v1/status" -> json(200, JSONObject()
                     .put("roomCode", capability.roomCode)
                     .put("expiresAt", capability.expiresAtMillis)
@@ -479,6 +480,7 @@ class GuestRoomRouter internal constructor(
             "GET" to "/v1/search",
             "GET" to "/v1/library/search",
             "GET" to "/v1/library/album",
+            "GET" to "/v1/display/levels",
             "POST" to "/v1/display/queue",
             "POST" to "/v1/display/player/toggle",
             "POST" to "/v1/display/player/skip",
@@ -633,6 +635,10 @@ class GuestRoomGateway(
             }
         }.concatToString()
         val uri = URI(first[1])
+        if (first[0] == "GET" && uri.path == "/milkdrop.js") {
+            writeResponse(client, GuestApiResponse(200, milkDropScripts(appContext), "application/javascript; charset=utf-8"))
+            return
+        }
         if (first[0] == "GET" && uri.path == "/room-library.js") {
             writeResponse(client, GuestApiResponse(200, libraryScript, "application/javascript; charset=utf-8"))
             return

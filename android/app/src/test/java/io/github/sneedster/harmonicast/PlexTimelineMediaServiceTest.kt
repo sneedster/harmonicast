@@ -76,16 +76,23 @@ class PlexTimelineMediaServiceTest {
     @Test fun completionUsesTimelineInsteadOfASecondMarkPlayedRequest() = withService { fixture ->
         fixture.playing = true
         fixture.sync()
-        fixture.position = 180_000L
-        fixture.playbackState = Player.STATE_ENDED
-        HarmonicastMediaService::class.java.getDeclaredMethod("advance", String::class.java, MixDiscovery::class.java).apply {
-            isAccessible = true
-            invoke(fixture.service, "ended", null)
+        fixture.completeTrack()
+        val main = shadowOf(Looper.getMainLooper())
+        val history = ListeningHistory(fixture.storage)
+        // History is encoded on a worker. Wait for the actual completion
+        // before checking that the service did not also scrobble this song.
+        val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+        while (history.read(System.currentTimeMillis()).events.isEmpty() && System.nanoTime() < deadline) {
+            main.idle()
+            Thread.sleep(3)
         }
-        shadowOf(Looper.getMainLooper()).idle()
-        assertTrue("Plex timeline reporting owns play counting; completion must not mark played again",
+        main.idle()
+        val finished = history.read(System.currentTimeMillis()).events.single()
+        assertEquals(fixture.item.mediaId, finished.song.id)
+        assertTrue(finished.completed)
+        assertTrue("Completion must leave play counting to Plex timeline reports",
             fixture.requests.none { it.path == "/:/scrobble" })
-        assertTrue(fixture.requests.any { it.path == "/:/timeline" && it.rawQuery.contains("state=stopped") })
+        assertEquals(1, fixture.requests.count { it.path == "/:/timeline" && it.rawQuery.contains("state=stopped") })
     }
 
     @Test fun unknownPlayerDurationUsesKnownTrackMetadata() = withService { fixture ->
@@ -261,8 +268,10 @@ class PlexTimelineMediaServiceTest {
         var duration = 180_000L
         var item = SessionMediaItems.track(context,
             Song("plex:machine:1", "Track", "Artist", duration = 180), "https://plex.invalid/audio", null)
-        val player = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, _ ->
+        private lateinit var observer: Player.Listener
+        val player = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, args ->
             when (method.name) {
+                "addListener" -> { observer = args!![0] as Player.Listener; null }
                 "getCurrentMediaItem" -> item
                 "getCurrentPosition" -> position
                 "getDuration" -> duration
@@ -279,6 +288,18 @@ class PlexTimelineMediaServiceTest {
                 }
             }
         } as ExoPlayer
+        fun completeTrack() {
+            // Exercise the decoder callback, including the service's STOPPED
+            // report, without depending on its private transport parameters.
+            HarmonicastMediaService::class.java.getDeclaredMethod("observePlayer", ExoPlayer::class.java).apply {
+                isAccessible = true
+                invoke(service, player)
+            }
+            position = duration
+            playbackState = Player.STATE_ENDED
+            playing = false
+            observer.onPlaybackStateChanged(playbackState)
+        }
         fun replaceCore() {
             core = makeCore()
             HarmonicastMediaService::class.java.getDeclaredField("core").apply { isAccessible = true; set(service, core) }

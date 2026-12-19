@@ -18,6 +18,8 @@ data class PersonalPlexSource(
 interface ProfileStorage {
     fun read(key: String): String?
     fun write(values: Map<String, String>)
+    /** Publish small, frequent player updates immediately and allow storage to flush them asynchronously. */
+    fun updatePlayback(values: Map<String, String>) = write(values)
 }
 
 class HomeProfileStore(private val storage: ProfileStorage) {
@@ -49,7 +51,14 @@ class HomeProfileStore(private val storage: ProfileStorage) {
         require(source.machineIdentifier.isNotBlank() && source.libraryKey.matches(Regex("\\d+"))) {
             "Plex source is incomplete"
         }
-        storage.write(mapOf(
+        val previous = personalSource
+        val newAccount = previous != null && source.accountToken != previous.accountToken
+        val changed = previous != null && (newAccount || previous.machineIdentifier != source.machineIdentifier ||
+            previous.libraryKey != source.libraryKey)
+        // Credentials, order, history and the generation checks protecting
+        // in-flight work must change in a single profile write.
+        val reset = if (changed) emptyPlayback(newAccount) else emptyMap()
+        storage.write(reset + mapOf(
             "home.mode" to HomeMode.PERSONAL_PLEX.name,
             "home.plex.token" to source.token,
             "home.plex.base" to source.baseUrl.trimEnd('/'),
@@ -61,8 +70,12 @@ class HomeProfileStore(private val storage: ProfileStorage) {
             "home.plex.canWrite" to source.canWriteToPlex.toString(),
         ))
     }
-    fun clearPersonalPlaybackState() = storage.write(mapOf(
+    fun clearPersonalPlaybackState() = storage.write(emptyPlayback(false))
+
+    private fun emptyPlayback(clearAccount: Boolean): Map<String, String> = mapOf(
         "local.radioActive" to "false",
+        "local.sonicRadio" to "false",
+        "local.mixEpoch" to java.util.UUID.randomUUID().toString(),
         "local.radioReturnSeed" to "",
         "local.offlinePlayback" to "false",
         "local.radioSeed" to "",
@@ -70,12 +83,16 @@ class HomeProfileStore(private val storage: ProfileStorage) {
         "local.queue" to "[]",
         "local.playback" to "",
         "local.playbackHistory" to "[]",
+        ListeningHistory.GENERATION to java.util.UUID.randomUUID().toString(),
         "local.automaticMixStatus" to "",
         "local.jukeboxMixIndex" to "",
         ShuffleDeck.KEY to "",
-    ))
+        ShuffleReport.KEY to "",
+        SmartOrderStore.ORDER to "",
+    ) + if (clearAccount) mapOf(RecentTrackPlays.KEY to "{}", SmartPlaylistStore.KEY to "{}") else emptyMap()
+
     fun clearPersonalSource() {
-        storage.write(mapOf(
+        storage.write(emptyPlayback(true) + mapOf(
             "home.mode" to HomeMode.UNCONFIGURED.name,
             "home.plex.token" to "",
             "home.plex.base" to "",
@@ -85,18 +102,6 @@ class HomeProfileStore(private val storage: ProfileStorage) {
             "home.plex.libraryName" to "",
             "home.plex.accountToken" to "",
             "home.plex.canWrite" to "",
-            "local.queue" to "[]",
-            "local.playback" to "",
-            "local.playbackHistory" to "[]",
-            "local.recentTrackPlays" to "{}",
-            "local.radioActive" to "false",
-        "local.radioReturnSeed" to "",
-        "local.offlinePlayback" to "false",
-            "local.radioSeed" to "",
-            "local.radioRecent" to "[]",
-            "local.automaticMixStatus" to "",
-            "local.jukeboxMixIndex" to "",
-            ShuffleDeck.KEY to "",
         ))
     }
 

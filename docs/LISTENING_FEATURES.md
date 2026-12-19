@@ -1,5 +1,12 @@
 # Listening features
 
+## Android preview v1.1.33-preview
+
+See [Smart playback](SMART_PLAYBACK.md) for transition settings, playlist and
+queue behavior, album and artist mixes, Sonic Radio, journey previews, advanced
+library filters, local listening history and the shuffle report. That guide
+also covers the phone, car and TV checks still needed before a stable release.
+
 ## Whole-library shuffle and queue controls in v1.1.32
 
 - **Shuffle library** draws a randomized order across the selected Plex library.
@@ -54,7 +61,8 @@
   gains, preamp, and enabled state. Output-device selection is manual.
 - **TV Settings > Appearance:** audio-reactive plasma, starfield and rotating
   wireframe scenes, with optional cyan/magenta neon. Off by default. Pause and
-  Android reduced motion stop animation. The same PCM processor feeds the visualizer
+  Android reduced motion stop animation. The preview adds [MilkDrop](MILKDROP.md)
+  for Android TV and the paired browser display. The same PCM processor feeds the visualizer
   in normal and received playback; no microphone permission is needed for visualization.
 - **Now Playing > More listening actions > Take me somewhere different:** up to three tracks from a wider
   sonic neighborhood, excluding the nearest 100 and queue/session duplicates.

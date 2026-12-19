@@ -10,6 +10,8 @@ internal class AutoLibraryBrowser(private val library: MusicLibrary) {
     companion object {
         const val ROOT = "harmonicast:library"
         private const val PREFIX = "$ROOT/"
+        fun albumId(id: String): String? = id.takeIf { it.startsWith("${PREFIX}album/") }
+            ?.let { URLDecoder.decode(it.removePrefix("${PREFIX}album/"), "UTF-8") }
         fun handles(id: String) = id == ROOT || id.startsWith(PREFIX)
     }
     private fun encode(value: String) = URLEncoder.encode(value, "UTF-8")
@@ -51,7 +53,7 @@ internal class AutoLibraryBrowser(private val library: MusicLibrary) {
         }
         if (pieces.first() == "album") {
             require(pieces.size == 2)
-            return library.albumTracks(decode(pieces[1])).filter { it.streamUri != null }.map { AutoLibraryNode(it.id, it.title, it.artist, song = it) }
+            return library.albumTracks(requireNotNull(albumId(id))).filter { it.streamUri != null }.map { AutoLibraryNode(it.id, it.title, it.artist, song = it) }
         }
         require(pieces.size == 5 && pieces[0] == "browse")
         val kind = BrowseKind.valueOf(pieces[1]); val order = BrowseOrder.valueOf(pieces[2])

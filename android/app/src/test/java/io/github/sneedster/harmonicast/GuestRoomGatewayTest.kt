@@ -259,6 +259,12 @@ class GuestRoomGatewayTest {
         var skips = 0
         val router = GuestRoomRouter(core, capability, displayToggle = { toggles++ }, displaySkip = { skips++ })
 
+        val levels = "/v1/display/levels"
+        assertEquals(401, router.route(GuestApiRequest("GET", levels, "")).status)
+        assertEquals(404, router.route(GuestApiRequest("GET", levels, capability.bearer)).status)
+        val measured = router.route(GuestApiRequest("GET", levels, capability.displayBearer))
+        assertEquals(200, measured.status)
+        assertEquals(8, JSONArray(measured.body).length())
         assertEquals(200, router.route(GuestApiRequest("GET", "/v1/status", capability.displayBearer)).status)
         assertEquals(200, router.route(GuestApiRequest("GET", "/v1/now-playing", capability.displayBearer)).status)
         assertEquals(200, router.route(GuestApiRequest("GET", "/v1/queue", capability.displayBearer)).status)

@@ -28,10 +28,10 @@ class LibraryShuffleTest {
             assertEquals("/library/sections/7/all", request.encodedPath)
             assertEquals("10", request.queryParameter("type"))
             assertEquals("titleSort:asc", request.queryParameter("sort"))
-            assertFalse(url.contains("userRating"))
+            assertNull(request.queryParameter("userRating"))
             val start = request.queryParameter("X-Plex-Container-Start")!!.toInt()
             val count = request.queryParameter("X-Plex-Container-Size")!!.toInt()
-            assertTrue(count in 1..100)
+            assertTrue(count in 1..100 || (count == 1000 && request.queryParameter("excludeFields") != null))
             offsets.add(start)
             beforeRead()
             val rows = (start until minOf(size, start + count)).joinToString(",") { i ->
@@ -128,6 +128,30 @@ class LibraryShuffleTest {
         assertNull(memory.read(ShuffleDeck.KEY))
     }
 
+    @Test fun aLateRequestCannotMakeTheDeckAdvancePastSongsThatDidNotFit() = runBlocking {
+        val memory = Memory()
+        ReplayWindow(memory).days = 0
+        val arrived = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val http = Library(500).apply { beforeRead = { arrived.complete(Unit); release.await() } }
+        val deck = ShuffleDeck(http.size, 12345)
+        memory.write(mapOf(ShuffleDeck.KEY to deck.encode()))
+        val queue = LocalHarmonicastCore(source, memory, LocalPlexClient(memory, http)).queue
+        queue.resetAutomaticTail(MixDiscovery.SHUFFLE)
+        val pending = async { queue.enableAutomaticPlayback() }
+        arrived.await()
+        val request = Song("request", "Guest pick", "Guest", streamUri = "https://plex/part/request", albumArtist = "Guest")
+        queue.add(request)
+        release.complete(Unit)
+        pending.await()
+        assertEquals(request.id, queue.dequeue().song?.id)
+        queue.enableAutomaticPlayback()
+        val expected = deck.positions().take(5).map { "plex:machine:$it" }
+        assertEquals(expected, List(5) { queue.dequeue().song?.id })
+        assertEquals(5, ShuffleDeck.progress(memory.read(ShuffleDeck.KEY))?.cursor)
+        assertEquals(5, ShuffleReport.read(memory)?.added)
+    }
+
     @Test fun largeRollingRefillsUseOneRowPerPickAndResumeAfterTransportFailure() = runBlocking {
         val memory = Memory()
         val http = Library(39_055)
@@ -136,7 +160,7 @@ class LibraryShuffleTest {
         val positions = deck.positions()
         var state = deck.encode()
         repeat(75) { cursor ->
-            val batch = client.shuffleLibrary(source, state, 1) { true }
+            val batch = client.shuffleLibrary(source, state, 1, ShuffleTally(0, 0, null, emptyList(), emptyMap()))
             assertEquals("plex:machine:${positions[cursor]}", batch.songs.single().id)
             state = batch.deck.encode()
         }
@@ -161,9 +185,62 @@ class LibraryShuffleTest {
         val http = Library(99)
         val deck = ShuffleDeck(http.size, 123)
         val only = "plex:machine:${deck.positions().last()}"
-        val batch = LocalPlexClient(Memory(), http).shuffleLibrary(source, deck.encode(), 12) { it.id == only }
+        val waiting = (0 until http.size).map { Song("plex:machine:$it", "Queued", "Artist") }.filterNot { it.id == only }
+        val batch = LocalPlexClient(Memory(), http).shuffleLibrary(source, deck.encode(), 12,
+            ShuffleTally(0, 0, null, waiting, emptyMap()))
         assertEquals(only, batch.songs.single().id)
         assertEquals(1, http.offsets.size)
+    }
+
+    @Test fun sparseLibraryFindsTheVeryLastEligibleTrackAndReturnsFullMetadata() = runBlocking {
+        val http = Library(2503)
+        val deck = ShuffleDeck(http.size, 359)
+        val only = deck.positions().last()
+        val now = 1_700_000_001_000L
+        http.recent = (0 until http.size).filterNot { it == only }.toSet()
+        val tally = ShuffleTally(now, 7, null, emptyList(), emptyMap())
+        val batch = LocalPlexClient(Memory(), http).shuffleLibrary(source, deck.encode(), 4, tally)
+        assertEquals("plex:machine:$only", batch.songs.single().id)
+        assertEquals("Song $only", batch.songs.single().title)
+        assertEquals(http.size, batch.deck.cursor)
+        assertFalse(batch.more)
+        val report = tally.report(batch.examined, batch.songs.size)
+        assertEquals(http.size - 1, report.plex)
+        assertEquals(1, report.eligible)
+        // 32 quick positions, three projected pages and one detailed read.
+        assertEquals(36, http.offsets.size)
+    }
+
+    @Test fun sparseLookaheadFollowsThePermutationAndDoesNotAdvancePastWinners() = runBlocking {
+        val http = Library(301)
+        val deck = ShuffleDeck(http.size, 78)
+        val order = deck.positions()
+        val now = 1_700_000_001_000L
+        http.unavailable = order.take(48).toSet()
+        http.recent = order.drop(48).take(8).toSet()
+        val local = order.drop(56).take(3).associate { "plex:machine:$it" to now }
+        val queued = Song("plex:machine:${order[59]}", "Waiting", "Artist")
+        val tally = ShuffleTally(now, 7, "plex:machine:${order[60]}", listOf(queued), local)
+        val client = LocalPlexClient(Memory(), http)
+        val first = client.shuffleLibrary(source, deck.encode(), 2, tally)
+        assertEquals(order.drop(61).take(2).map { "plex:machine:$it" }, first.songs.map { it.id })
+        assertEquals(63, first.deck.cursor)
+        assertEquals(ShuffleReport(now, 7, 63, 1, 1, 3, 8, 48, 0, 2), tally.report(first.examined, 2))
+        val next = client.shuffleLibrary(source, first.deck.encode(), 1, ShuffleTally(now, 7, null, emptyList(), local))
+        assertEquals("plex:machine:${order[63]}", next.songs.single().id)
+    }
+
+    @Test fun exhaustedSparsePassChecksAtMostOneFreshPass() = runBlocking {
+        val http = Library(101)
+        http.unavailable = (0 until http.size).toSet()
+        val deck = ShuffleDeck(http.size, 222, 67)
+        val tally = ShuffleTally(0, 0, null, emptyList(), emptyMap())
+        val batch = LocalPlexClient(Memory(), http).shuffleLibrary(source, deck.encode(), 3, tally)
+        assertTrue(batch.songs.isEmpty())
+        assertFalse(batch.more)
+        assertEquals(135, batch.examined)
+        assertEquals(135, tally.report(batch.examined).unavailable)
+        assertEquals(33, http.offsets.size)
     }
 
     @Test fun zeroTracksLeavesTheQueueEmptyWithoutRetrying() = runBlocking {

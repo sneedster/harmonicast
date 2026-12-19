@@ -79,11 +79,11 @@ import kotlinx.coroutines.launch
     var scene by remember { mutableStateOf(store.scene) }
     var neon by remember { mutableStateOf(store.neon) }
     Text("TV visualizer", style = MaterialTheme.typography.titleMedium)
-    SettingsDescription("Demoscene-inspired backgrounds on this TV's Now Playing screen. Music drives the motion. Playback controls stay in front. Off by default; Android's reduced-motion setting pauses animation.")
+    SettingsDescription("MilkDrop cycles through 87 music-reactive presets. Choose Full screen in Now Playing, then press Select to change the preset or Back to return. Bright patterns can flash. Reduced motion disables animation.")
     DemoScene.entries.forEach { choice ->
         OutlinedButton(onClick = { scene = choice; store.scene = choice }, modifier = Modifier.fillMaxWidth().tvFocusFeedback()) { Text((if (scene == choice) "✓ " else "") + choice.title) }
     }
-    SettingsToggle("Classic neon", "Use cyan and magenta instead of your selected palette.", neon, scene != DemoScene.OFF) { neon = it; store.neon = it }
+    if (scene != DemoScene.MILKDROP) SettingsToggle("Classic neon", "Use cyan and magenta instead of your selected palette.", neon, scene != DemoScene.OFF) { neon = it; store.neon = it }
 }
 
 @Composable internal fun OfflineScreen(vm: HarmonicastViewModel, back: () -> Unit) {
@@ -102,7 +102,7 @@ import kotlinx.coroutines.launch
         var cached by remember { mutableStateOf(store.cachedSongs(source)) }
         var cacheBytes by remember { mutableLongStateOf(store.cachedBytes(source)) }
         fun updateCache() {
-            context.startService(android.content.Intent(context, HarmonicastMediaService::class.java).setAction(HarmonicastMediaService.CACHE_SETTINGS_ACTION))
+            context.startService(PlaybackServiceRequests.create(context, HarmonicastMediaService.CACHE_SETTINGS_ACTION))
         }
         LaunchedEffect(cacheWorks) { cached = store.cachedSongs(source); cacheBytes = store.cachedBytes(source) }
         var tracks by remember { mutableStateOf(store.songs(source)) }

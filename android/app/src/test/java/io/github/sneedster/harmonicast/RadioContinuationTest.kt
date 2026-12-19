@@ -143,10 +143,32 @@ class RadioContinuationTest {
         val refill = async { core.queue.enableAutomaticPlayback() }
         started.await()
         val manual = async { core.queue.add(song(50)) }
+        // A slow radio server must not hold the lock used by every request.
+        kotlinx.coroutines.withTimeout(2_000) { manual.await() }
+        assertEquals(song(50).id, core.queue.songs().single().id)
         finish.complete(Unit)
-        refill.await(); manual.await()
+        refill.await()
         assertEquals(song(50).id, core.queue.songs().first().id)
         assertEquals(11, core.queue.songs().size)
+    }
+
+    @Test fun clearingTheQueueWhileStationIsStartingCannotResurrectRadio() = runBlocking {
+        val storage = Memory()
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val core = core(storage) {
+            started.complete(Unit)
+            finish.await()
+            (2..25).map { song(it) }
+        }
+        core.playback.publish(song(1), true, false)
+        val start = async { core.queue.radio() }
+        started.await()
+        kotlinx.coroutines.withTimeout(2_000) { core.queue.clear() }
+        finish.complete(Unit)
+        assertEquals(0, start.await())
+        assertTrue(core.queue.songs().isEmpty())
+        assertEquals("false", storage.read("local.radioActive"))
     }
 
     @Test fun candidateOverfetchProducesTwentyDistinctTracks() = runBlocking {

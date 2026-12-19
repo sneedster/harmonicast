@@ -34,6 +34,16 @@ Media3 1.5.1 has two important compatibility details, verified against its cache
 
 This controller policy covers session/browser connections. Media3 also handles `ACTION_MEDIA_BUTTON` delivered to the exported service through a legacy notification-controller path; that path has not been shown to enforce the initiating app's identity. A physical-device check is still needed before changing it, because Bluetooth and Android Auto media buttons use the same route. See the [2026-09-27 review response](../CODE_REVIEW_RESPONSE_2026-09-27.md).
 
+**Preview follow-up, 2026-12-18.** In `v1.1.33-preview`, the
+anonymous lookup is available only during the synchronous legacy browser
+bind. Each session receives a fresh routing ID. A missing or stale button
+route can no longer fall back to the active player. The usual controller
+checks still apply to browser connections. The [preview tests](../ANDROID_VALIDATION.md)
+exercise Media3's own notification action, browser binding and both invalid
+routes on simulated Android 9 and 15. They establish routing behavior only.
+Test a headset, a lock-screen reconnect and physical Android Auto controls
+before promoting the preview. Public v1.1.32 retains its prior behavior.
+
 Live accepted identities were HarmoniCast (`uid=10444`, including its notification controller) and Android Auto (`uid=10131`). No additional third-party package was added. The anonymous legacy lookup was the only special connection handling needed for Auto. The named OS controls remain intentionally supported; individual OEM/older-Android Bluetooth variants were not separately exercised.
 
 ## Why playback URLs can remain local

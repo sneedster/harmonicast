@@ -33,6 +33,15 @@ class AndroidAutoSearchTest {
         assertTrue(browser.currentMediaItem!!.mediaMetadata.title.toString() in listOf("Alone With You", "Electric", "Fantasy"))
     }
 
+    @Test fun controllersCanSeeAndControlPlaybackButCannotAlterThePrivateDecoderTimeline() = withBrowser { browser, _ ->
+        assertFalse(browser.isCommandAvailable(androidx.media3.common.Player.COMMAND_GET_TIMELINE))
+        assertFalse(browser.isCommandAvailable(androidx.media3.common.Player.COMMAND_CHANGE_MEDIA_ITEMS))
+        assertTrue(browser.isCommandAvailable(androidx.media3.common.Player.COMMAND_GET_CURRENT_MEDIA_ITEM))
+        assertTrue(browser.isCommandAvailable(androidx.media3.common.Player.COMMAND_SET_MEDIA_ITEM))
+        assertTrue(browser.isCommandAvailable(androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT))
+        assertTrue(browser.isCommandAvailable(androidx.media3.common.Player.COMMAND_SEEK_TO_PREVIOUS))
+    }
+
     @Test fun selectingOneOccurrenceThroughMedia3ConsumesOnlyThatQueueRow() {
         val repeated = Song("plex:machine:1", "Repeated", "Artist", streamUri = "https://plex.invalid/part/1")
         val other = Song("plex:machine:2", "Other", "Artist", streamUri = "https://plex.invalid/part/2")
@@ -43,7 +52,154 @@ class AndroidAutoSearchTest {
             browser.setMediaItem(MediaItem.Builder().setMediaId(repeated.id).setRequestMetadata(request).build())
             drainUntil { browser.currentMediaItem?.mediaMetadata?.title == "Repeated" }
             val remaining = await(browser.getChildren("harmonicast:queue", 0, 20, null)).value!!
-            assertEquals(listOf(repeated.id, other.id), remaining.map { it.mediaId })
+            assertEquals(listOf(repeated.title, other.title), remaining.map { it.mediaMetadata.title.toString() })
+        }
+    }
+
+    @Test fun aCarSendingOnlyTheBrowsedIdConsumesTheRightDuplicateAndRejectsStaleHandles() {
+        val a = Song("plex:machine:1", "First", "Artist", streamUri = "https://plex.invalid/part/1")
+        val b = a.copy(id = "plex:machine:2", title = "Second")
+        withBrowser(listOf(a, b, a)) { browser, _ ->
+            val rows = await(browser.getChildren("harmonicast:queue", 0, Int.MAX_VALUE, null)).value!!
+            assertEquals(3, rows.map { it.mediaId }.distinct().size)
+            assertTrue(rows.all { it.mediaId.startsWith(QueueView.PREFIX) && "machine" !in it.mediaId })
+            val handle = rows.last().mediaId
+            assertEquals(handle, await(browser.getItem(handle)).value!!.mediaId)
+            browser.setMediaItem(MediaItem.Builder().setMediaId(handle).build())
+            drainUntil { browser.currentMediaItem?.mediaId == a.id }
+            val remaining = await(browser.getChildren("harmonicast:queue", 0, Int.MAX_VALUE, null)).value!!
+            assertEquals(listOf("First", "Second"), remaining.map { it.mediaMetadata.title.toString() })
+            assertNull(await(browser.getItem(handle)).value)
+            assertEquals(rows.first().mediaId, await(browser.getItem(rows.first().mediaId)).value!!.mediaId)
+        }
+    }
+
+    @Test fun aLargeQueueIsBoundedAndItsSecondPageKeepsTheAbsoluteRowNumber() {
+        val songs = (1..113).map { Song("plex:machine:$it", "Song $it", "Artist", streamUri = "https://plex.invalid/part/$it") }
+        withBrowser(songs) { browser, _ ->
+            val first = await(browser.getChildren("harmonicast:queue", 0, Int.MAX_VALUE, null)).value!!
+            assertEquals(101, first.size)
+            assertEquals("More queued tracks", first.last().mediaMetadata.title.toString())
+            val last = await(browser.getChildren(first.last().mediaId, 0, Int.MAX_VALUE, null)).value!!
+            assertEquals(13, last.size)
+            browser.setMediaItem(last[1])
+            drainUntil { browser.currentMediaItem?.mediaId == "plex:machine:102" }
+            val updated = await(browser.getChildren(first.last().mediaId, 0, Int.MAX_VALUE, null)).value!!
+            assertEquals("Song 101", updated[0].mediaMetadata.title.toString())
+            assertEquals("Song 103", updated[1].mediaMetadata.title.toString())
+        }
+    }
+
+    @Test fun playableBrowseItemWithDisplayMetadataResolvesItsRealPlaybackUrl() = withBrowser { browser, _ ->
+        val list = await(browser.getChildren("harmonicast:playlists", 0, Int.MAX_VALUE, null)).value!!.single()
+        val first = await(browser.getChildren(list.mediaId, 0, Int.MAX_VALUE, null)).value!![2]
+        assertEquals("Track 1", first.mediaMetadata.title.toString())
+        browser.setMediaItem(first)
+        // MediaController publishes the supplied browse metadata immediately.
+        // Wait for the service to resolve the collection and install a real track.
+        drainUntil { browser.currentMediaItem?.mediaId == "plex:machine:1" }
+        assertEquals("Track 1", browser.currentMediaItem?.mediaMetadata?.title)
+        val following = await(browser.getChildren("harmonicast:queue", 0, 20, null)).value!!
+        assertEquals(20, following.size)
+        assertEquals("Track 2", following.first().mediaMetadata.title)
+        assertEquals("Track 21", following.last().mediaMetadata.title)
+        val more = await(browser.getChildren("harmonicast:queue", 1, 20, null)).value!!
+        assertEquals(19, more.size)
+        assertEquals("Track 22", more.first().mediaMetadata.title)
+        assertEquals("Track 40", more.last().mediaMetadata.title)
+    }
+
+    @Test fun controllerPageNumbersAreRelativeToTheSelectedFolderAndDoNotOverflow() = withBrowser { browser, _ ->
+        fun page(folder: String, index: Int, size: Int) =
+            await(browser.getChildren(folder, index, size, null)).value!!.map { it.mediaMetadata.title.toString() }
+        assertEquals(listOf("Request queue"), page("harmonicast:root", 1, 1))
+        assertEquals(listOf("Play automatic mix"), page("harmonicast:home", 1, 1))
+        assertTrue(page("harmonicast:home", 2, 1).isEmpty())
+        assertTrue(page("harmonicast:playlists", 1, 1).isEmpty())
+        val playlist = await(browser.getChildren("harmonicast:playlists", 0, 1, null)).value!!.single()
+        assertEquals(listOf("Track 1", "Track 2"), page(playlist.mediaId, 1, 2))
+        assertEquals(listOf("Track 99", "Track 100", "More tracks"), page(playlist.mediaId, 5, 20))
+        val end = await(browser.getChildren(playlist.mediaId, 5, 20, null)).value!!.last()
+        assertEquals(listOf("Track 102"), page(end.mediaId, 1, 1))
+        val album = "harmonicast:library/album/" + encode("plex-collection:machine:7:9000")
+        assertEquals(listOf("Cut 3"), page(album, 2, 2))
+        assertTrue(page(album, Int.MAX_VALUE, Int.MAX_VALUE).isEmpty())
+    }
+
+    @Test fun longPlaylistOffersNextPageAndPlaysFromACompactOrderedQueue() = withBrowser { browser, _ ->
+        val collection = await(browser.getChildren("harmonicast:playlists", 0, Int.MAX_VALUE, null)).value!!.single()
+        val first = await(browser.getChildren(collection.mediaId, 0, Int.MAX_VALUE, null)).value!!
+        assertEquals(103, first.size)
+        assertEquals(listOf("Play playlist", "Shuffle playlist", "Track 1", "Track 2"),
+            first.take(4).map { it.mediaMetadata.title.toString() })
+        val last = first.last()
+        assertEquals("More tracks", last.mediaMetadata.title.toString())
+        assertTrue(last.mediaMetadata.isBrowsable == true && last.mediaMetadata.isPlayable == false)
+        val second = await(browser.getChildren(last.mediaId, 0, Int.MAX_VALUE, null)).value!!
+        assertEquals(listOf("Track 101", "Track 102"), second.map { it.mediaMetadata.title.toString() })
+        browser.setMediaItem(MediaItem.Builder().setMediaId(first.first().mediaId).build())
+        drainUntil { browser.currentMediaItem?.mediaMetadata?.title == "Track 1" }
+        val waiting = await(browser.getChildren("harmonicast:queue", 0, Int.MAX_VALUE, null)).value!!
+        assertEquals(39, waiting.size)
+        assertEquals("Track 2", waiting.first().mediaMetadata.title.toString())
+        assertEquals("Track 40", waiting.last().mediaMetadata.title.toString())
+    }
+
+    @Test fun albumActionsAndTrackStartsContinueInOrderAcrossAnAndroidAutoSelection() = withBrowser { browser, _ ->
+        val album = "plex-collection:machine:7:9000"
+        val folder = "harmonicast:library/album/" + encode(album)
+        val items = await(browser.getChildren(folder, 0, Int.MAX_VALUE, null)).value!!
+        assertEquals(listOf("Play album", "Shuffle album", "Cut 1", "Cut 2", "Cut 3"),
+            items.map { it.mediaMetadata.title.toString() })
+        assertTrue(items.none { it.mediaId.contains("fixture") })
+        browser.setMediaItem(MediaItem.Builder().setMediaId(items[3].mediaId).build())
+        drainUntil { browser.currentMediaItem?.mediaMetadata?.title == "Cut 2" }
+        val tail = await(browser.getChildren("harmonicast:queue", 0, Int.MAX_VALUE, null)).value!!
+        assertEquals("Cut 3", tail.single().mediaMetadata.title.toString())
+        browser.setMediaItem(MediaItem.Builder().setMediaId(items.first().mediaId).build())
+        drainUntil { browser.currentMediaItem?.mediaMetadata?.title == "Cut 1" }
+        val full = await(browser.getChildren("harmonicast:queue", 0, Int.MAX_VALUE, null)).value!!
+        assertEquals(listOf("Cut 2", "Cut 3"), full.map { it.mediaMetadata.title.toString() })
+    }
+
+    @Test fun selectingASongFromALaterPlexPageStartsExactlyThere() = withBrowser { browser, _ ->
+        val list = await(browser.getChildren("harmonicast:playlists", 0, Int.MAX_VALUE, null)).value!!.single()
+        val next = await(browser.getChildren(list.mediaId, 0, Int.MAX_VALUE, null)).value!!.last()
+        val tracks = await(browser.getChildren(next.mediaId, 0, Int.MAX_VALUE, null)).value!!
+        browser.setMediaItem(MediaItem.Builder().setMediaId(tracks.first().mediaId).build())
+        drainUntil { browser.currentMediaItem?.mediaMetadata?.title == "Track 101" }
+        val left = await(browser.getChildren("harmonicast:queue", 0, Int.MAX_VALUE, null)).value!!
+        assertEquals("Track 102", left.single().mediaMetadata.title.toString())
+    }
+
+    @Test fun savedSmartPlaylistsResolveByIdAndStayPrivateInGuestMode() = withBrowser { browser, _ ->
+        val context: Context = RuntimeEnvironment.getApplication()
+        val local = AppStorage(context.getSharedPreferences("harmonicast", Context.MODE_PRIVATE))
+        val source = PersonalPlexSource("fixture", "https://plex.invalid", "machine", "Server", "7", "Music")
+        local.profile.savePersonalSource(source)
+        val lists = SmartPlaylistStore(local.storage, source)
+        val entry = lists.save(null, "My picks", SmartRules(plays = SmartPlayCount.NEVER))
+        try {
+            val all = await(browser.getChildren("harmonicast:playlists", 0, 20, null)).value!!
+            assertEquals(listOf("My picks", "Library"), all.map { it.mediaMetadata.title.toString() })
+            val id = all.first().mediaId
+            val actions = await(browser.getChildren(id, 0, 20, null)).value!!
+            assertEquals(listOf("Play matches", "Shuffle matches"), actions.map { it.mediaMetadata.title.toString() })
+            assertEquals(actions.last().mediaId, await(browser.getChildren(id, 1, 1, null)).value!!.single().mediaId)
+            assertTrue(actions.none { "viewCount" in it.mediaId || "fixture" in it.mediaId })
+            browser.setMediaItem(MediaItem.Builder().setMediaId(actions.first().mediaId).build())
+            drainUntil { browser.currentMediaItem?.mediaMetadata?.title == "Track 1" }
+            val queue = await(browser.getChildren("harmonicast:queue", 0, 20, null)).value!!
+            assertEquals(listOf("Track 2", "Track 3"), queue.map { it.mediaMetadata.title.toString() })
+            NearbyGuestParticipation.update(this, true)
+            assertNull(await(browser.getChildren(id, 0, 20, null)).value)
+            assertEquals(1, await(browser.getChildren("harmonicast:playlists", 0, 20, null)).value!!.size)
+            NearbyGuestParticipation.update(this, false)
+            lists.delete(entry.id)
+            assertNull(await(browser.getChildren(id, 0, 20, null)).value)
+        } finally {
+            NearbyGuestParticipation.update(this, false)
+            local.profile.clearPersonalSource()
         }
     }
 
@@ -100,6 +256,29 @@ class AndroidAutoSearchTest {
         val http = object : PlexHttp {
             override suspend fun request(url: String, method: String, headers: Map<String, String>, form: Map<String, String>): String {
                 val uri = android.net.Uri.parse(url)
+                if (uri.path == "/playlists") return """{"MediaContainer":{"Metadata":[
+                    {"playlistType":"audio","ratingKey":"9","title":"Library","leafCount":98}]}}"""
+                if (uri.path == "/library/metadata/9000")
+                    return """{"MediaContainer":{"Metadata":[{"type":"album","librarySectionID":"7","ratingKey":"9000"}]}}"""
+                if (uri.path == "/library/metadata/9000/children") {
+                    val tracks = (1..3).joinToString(",") {
+                        """{"type":"track","ratingKey":"$it","parentRatingKey":"9000","title":"Cut $it","index":$it,"librarySectionID":"7","grandparentTitle":"Artist","Media":[{"Part":[{"key":"/library/parts/$it/audio.flac"}]}]}"""
+                    }
+                    return """{"MediaContainer":{"totalSize":3,"Metadata":[$tracks]}}"""
+                }
+                if (uri.path == "/playlists/9/items" ||
+                    (uri.path!!.startsWith("/library/metadata/") && uri.pathSegments.size == 3)) {
+                    val listing = uri.path == "/playlists/9/items"
+                    val offset = uri.getQueryParameter("X-Plex-Container-Start")?.toInt() ?: 0
+                    val ids = if (listing) {
+                        val limit = requireNotNull(uri.getQueryParameter("X-Plex-Container-Size")).toInt()
+                        (offset + 1..minOf(102, offset + limit)).toList()
+                    } else uri.lastPathSegment!!.split(",").map { it.toInt() }.reversed()
+                    val tracks = ids.joinToString(",") {
+                        """{"type":"track","ratingKey":"$it","title":"Track $it","librarySectionID":"7","grandparentTitle":"Artist","Media":[{"Part":[{"key":"/library/parts/$it/audio.flac"}]}]}"""
+                    }
+                    return """{"MediaContainer":{"totalSize":102,"offset":$offset,"Metadata":[$tracks]}}"""
+                }
                 if (uri.path!!.endsWith("/search")) {
                     val artists = if (uri.getQueryParameter("type") == "8")
                         if (uri.getQueryParameter("query") == "alina baraz")

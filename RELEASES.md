@@ -1,5 +1,21 @@
 # Releases
 
+## v1.1.33-preview — smart playback and MilkDrop
+
+The [Android prerelease](https://github.com/sneedster/harmonicast/releases/tag/v1.1.33-preview)
+uses version code **98**. Read the [smart playback guide](docs/SMART_PLAYBACK.md)
+before testing. Android normally blocks downgrading to stable v1.1.32 (97).
+Use code **99 or higher** for the next stable release so that devices running
+the preview can update in place. Its updater accepts a stable v1.1.33 or later
+with a higher code and the matching signing certificate.
+
+This build introduces adaptive transitions, ordered gapless albums, optional
+volume leveling, queue recovery, artist and album mixes, Sonic Radio, sonic
+journeys, paged personal search, saved smart playlists, editing of regular
+Plex playlists on owned servers, listening stats and shuffle diagnostics.
+It also includes [MilkDrop on Shield and the room display](docs/MILKDROP.md).
+See [Android validation](docs/ANDROID_VALIDATION.md) before testing.
+
 ## v1.1.32 — whole-library shuffle
 
 Version code **97**.

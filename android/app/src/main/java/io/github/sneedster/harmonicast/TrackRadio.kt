@@ -92,7 +92,7 @@ internal fun normalizeRadioTag(value: String): String = Normalizer.normalize(val
     .replace(Regex("[‐‑–—]"), "-")
     .trim().replace(Regex("\\s+"), " ")
 
-private fun radioIdentity(song: Song): Pair<String, String>? {
+internal fun radioIdentity(song: Song): Pair<String, String>? {
     val artist = normalizeRadioTag(song.artist)
     val title = normalizeRadioTag(song.title)
     // Missing tags do not establish identity. Version/remix qualifiers stay intact.

@@ -95,7 +95,11 @@ internal enum class SettingsCategory(val title: String, val icon: ImageVector) {
                         SettingsCategory.entries.forEach { category ->
                             val summary = when (category) {
                                 SettingsCategory.APPEARANCE -> vm.colorSchemeName
-                                SettingsCategory.PLAYBACK -> if (television) "Playback on this TV" else if (vm.keepScreenOnWhileCharging) "Stay awake while charging" else "Screen & background playback"
+                                SettingsCategory.PLAYBACK -> when (vm.transitionSettings.mode) {
+                                    TransitionMode.SMART -> "Smart transitions · up to ${vm.transitionSettings.maxSeconds} s"
+                                    TransitionMode.GAPLESS -> "Gapless playback"
+                                    TransitionMode.OFF -> "Transitions off"
+                                }
                                 SettingsCategory.EQUALIZER -> "Shape the sound on this device"
                                 SettingsCategory.MIX -> "${vm.ratedTrackShare} rated / ${10 - vm.ratedTrackShare} unrated · ${selectionLabels[vm.musicTuning.selection]}"
                                 SettingsCategory.RADIO -> "Sound match range ${String.format(Locale.ROOT, "%.2f", vm.trackRadioDistance)}"
@@ -206,6 +210,41 @@ internal enum class SettingsCategory(val title: String, val icon: ImageVector) {
 
 @Composable private fun PlaybackSettings(vm: HarmonicastViewModel) {
     val context = LocalContext.current
+    val settings = vm.transitionSettings
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Track transitions", style = MaterialTheme.typography.titleMedium)
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            TransitionMode.entries.forEachIndexed { index, mode ->
+                SegmentedButton(
+                    selected = mode == settings.mode,
+                    onClick = { if (mode != settings.mode) vm.saveTransitions(settings.copy(mode = mode)) },
+                    shape = SegmentedButtonDefaults.itemShape(index, TransitionMode.entries.size),
+                    modifier = Modifier.tvFocusFeedback(),
+                ) { Text(mode.label) }
+            }
+        }
+        SettingsDescription(when (settings.mode) {
+            TransitionMode.SMART -> "Use Plex loudness data to blend quiet intros and endings. Ordered albums and songs without analysis play gaplessly."
+            TransitionMode.GAPLESS -> "Prepare the next track and start it without adding a pause or overlapping the recordings."
+            TransitionMode.OFF -> "Load each track after the previous song ends."
+        })
+    }
+    if (settings.mode == TransitionMode.SMART) {
+        SteppedSetting("Maximum overlap", "The recordings determine how much of this time to use. Some songs play straight through.",
+            settings.maxSeconds - 2, (2..12).map { "$it seconds" }, true) {
+            vm.saveTransitions(settings.copy(maxSeconds = it + 2))
+        }
+    }
+    SettingsToggle("Level volume", "Use Plex gain to turn louder songs down. Ordered albums use album gain.",
+        settings.levelVolume, true) { vm.saveTransitions(settings.copy(levelVolume = it)) }
+    SettingsDescription("These settings apply on this device, including Android Auto. A room receiver handles its own playback.")
+    if (vm.isPersonalMode && !vm.nearbyRoomState.connected && !HarmonicastMediaService.nativeOutputActive.value) {
+        HarmonicastMediaService.currentJoin.value?.takeIf { it.songId == vm.nowPlaying.song?.id }?.let {
+            Text("How this song started", style = MaterialTheme.typography.titleMedium)
+            SettingsDescription(it.summary)
+        }
+    }
+    HorizontalDivider()
     if (isTvDevice()) {
         SettingsDescription("This TV manages its own screen and background playback policies. Charging controls apply only to phones and tablets.")
     } else {

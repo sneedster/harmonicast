@@ -14,15 +14,31 @@ nav{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid #fffff
 @media(max-height:800px) and (min-width:701px){#picks-panel{padding-top:16px;padding-bottom:16px}#picks-title{font-size:28px;margin-bottom:16px}.shelf{overflow:auto}}
 @media(min-width:701px){.pick strong{font-size:clamp(14px,1vw,18px);line-height:22px;margin-top:6px}.pick small{font-size:clamp(12px,.8vw,15px);line-height:16px}}
 .library-album{padding:0!important;border:0!important}.library-album-button{width:100%;display:flex;align-items:center;gap:16px;text-align:left;min-width:0;padding:12px!important}.library-album-button .catalog-cover{flex-shrink:0;margin:0}.library-album-button .track{flex:1}
+#milk{background:#050409;color:#fff;border:0;position:fixed;inset:0;margin:0;max-width:none;max-height:none;width:100%;height:100%;padding:0;overflow:hidden}
+#milk::backdrop{background:#050409}
+#milk canvas{display:block;width:100%;height:100%}
+#milk-bar{position:absolute;inset:auto 0 0;padding:64px clamp(18px,4vw,64px) 38px;display:flex;flex-wrap:wrap;align-items:center;gap:14px;background:linear-gradient(transparent,#05040af5);transition:opacity .3s}
+#milk-copy{flex:1 1 260px;min-width:0;text-align:left}
+#milk-copy strong,#milk-copy span{display:block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+#milk-copy strong{font-size:clamp(20px,2.2vw,36px);margin:5px 0}
+#milk-copy span{color:#e0d6fe;font-size:15px}
+#milk.quiet{cursor:none}#milk.quiet #milk-bar{opacity:0}
+#milk-bar button{font-size:16px;padding:12px 20px;min-height:48px}
+#home-panel .controls{flex-wrap:wrap}
+@media(prefers-reduced-motion:reduce){#milk-bar{transition:none}}
 </style></head><body>
 <header><div class="identity"><div class="brand-icon" aria-hidden="true">◎</div><div><p class="eyebrow">The house jukebox</p><div class="brand">Harmonicast</div></div></div><div class="header-actions"><span id="status" class="status" role="status">Connecting</span><button id="fullscreen" class="secondary" type="button">Full screen</button></div></header>
 <main>
-<section id="home-panel" class="panel hero" aria-label="Now playing"><div class="art-wrap"><div id="record" class="cover"><span id="label" class="placeholder" aria-hidden="true">♫</span><img id="artwork" alt="Album cover" hidden></div></div><div><p id="playing-label" class="eyebrow">Make the first selection</p><h1 id="title">The room is listening</h1><p id="artist" class="artist">Choose a track from tonight’s picks.</p><p id="album" class="album"></p><div class="progress"><span id="progress"></span></div><div class="times"><span id="elapsed">0:00</span><span id="duration">0:00</span></div><div class="controls"><button id="toggle" type="button" disabled>Play</button><button id="skip" class="secondary" type="button" disabled>Next</button></div></div></section>
+<section id="home-panel" class="panel hero" aria-label="Now playing"><div class="art-wrap"><div id="record" class="cover"><span id="label" class="placeholder" aria-hidden="true">♫</span><img id="artwork" alt="Album cover" hidden></div></div><div><p id="playing-label" class="eyebrow">Make the first selection</p><h1 id="title">The room is listening</h1><p id="artist" class="artist">Choose a track from tonight’s picks.</p><p id="album" class="album"></p><div class="progress"><span id="progress"></span></div><div class="times"><span id="elapsed">0:00</span><span id="duration">0:00</span></div><div class="controls"><button id="toggle" type="button" disabled>Play</button><button id="skip" class="secondary" type="button" disabled>Next</button><button id="show-milk" class="secondary" type="button" aria-haspopup="dialog">MilkDrop</button></div></div></section>
 <section id="picks-panel" class="panel" aria-labelledby="picks-title" hidden><div class="section-heading"><div><p class="eyebrow">Browse the room</p><h2 id="picks-title">Tonight’s picks</h2></div><button id="refresh-picks" class="secondary">Refresh picks</button></div><div id="picks" aria-live="polite"></div></section>
 <section id="search-panel" class="panel" aria-labelledby="search-title" hidden><p class="eyebrow">Make a selection</p><h2 id="search-title">Find music</h2><form id="search-form" novalidate><input id="search" type="search" autocomplete="off" placeholder="Song, artist, or album" aria-label="Search music"><button id="clear-search" class="secondary" type="button" hidden>Clear</button><button type="submit">Search</button></form><ol id="results" aria-live="polite"><li class="empty">Search your room’s music library.</li></ol></section>
 <section id="queue-panel" class="panel" aria-labelledby="queue-title" hidden><p class="eyebrow">Coming up</p><h2 id="queue-title">The queue</h2><ol id="queue"><li class="empty">The queue is empty.</li></ol></section>
 </main><nav aria-label="Room display"><button data-page="home" aria-current="page"><span aria-hidden="true">◎</span>Now playing</button><button data-page="picks"><span aria-hidden="true">↻</span>Tonight’s picks</button><button data-page="search"><span aria-hidden="true">⌕</span>Find music</button><button data-page="queue"><span aria-hidden="true">≡</span>Queue</button></nav><div id="message" role="status" aria-live="polite"></div>
 <button id="attract" hidden aria-label="Return to room controls"><div class="cover"><span class="placeholder">♫</span><img id="attract-art" alt="Album cover" hidden></div><p class="eyebrow" style="margin-top:28px">The house jukebox</p><h2 id="attract-title"></h2><p id="attract-artist" class="artist"></p><span class="wake">Touch to choose the next track</span></button>
+<dialog id="milk" aria-label="MilkDrop music visualizer">
+<div id="milk-bar"><div id="milk-copy"><span>MilkDrop · 87 presets</span><strong id="milk-track">Now playing</strong><span id="milk-name" role="status"></span></div>
+<button id="milk-next" type="button" disabled>Next preset</button>
+<button id="milk-close" type="button" class="secondary" autofocus>Close</button></div></dialog>
 <script src="/room-library.js"></script>
 <script>
 (function () {
@@ -428,6 +444,71 @@ nav{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid #fffff
     if (Math.abs(dx)<70 || Math.abs(dx)<Math.abs(dy)*1.5) return;
     var pages=['home','picks','search','queue']; navigate(pages[Math.max(0,Math.min(3,pages.indexOf(activePage)+(dx<0?1:-1)))]);
   }, {passive:true});
+
+  // Load the renderer only when requested. Never give it the display token.
+  const milk = document.querySelector('#milk'), milkNext = document.querySelector('#milk-next');
+  const milkName = document.querySelector('#milk-name'), milkTrack = document.querySelector('#milk-track');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let milkView, milkCanvas, milkTimeout, hideBar, milkRun = 0, milkLoader;
+  function revealMilk() {
+    milk.classList.remove('quiet');
+    clearTimeout(hideBar);
+    if(milkView && playing && !reduced.matches) hideBar=setTimeout(()=>milk.classList.add('quiet'),4000);
+  }
+  function stopMilk() {
+    milkRun++;
+    clearTimeout(hideBar);clearTimeout(milkTimeout);
+    milk.classList.remove('quiet');
+    if(milkView) milkView.destroy();
+    if(milkCanvas) milkCanvas.remove();
+    milkView=milkCanvas=null;milkNext.disabled=true;
+  }
+  function milkFailed(text) { stopMilk();milkName.textContent=text; }
+  async function pollMilk(run) {
+    if(run!==milkRun || !milkView || !milk.open) return;
+    const moving=playing && !document.hidden && !reduced.matches;
+    milkView.play(moving);
+    milkTrack.textContent=title.textContent+' · '+artist.textContent;
+    if(moving) {
+      try {
+        const bands=await api('/v1/display/levels');
+        if(run===milkRun && milkView)milkView.bands(bands);
+      } catch (_) { /* reconnect on the next sample */ }
+    }
+    if(run===milkRun)milkTimeout=setTimeout(()=>pollMilk(run),moving ? 110 : 450);
+  }
+  function loadMilk() {
+    return milkLoader || (milkLoader=new Promise((resolve,reject)=>{
+      const script=document.createElement('script');
+      script.src='/milkdrop.js';
+      script.onload=resolve;
+      script.onerror=()=>{ milkLoader=null;reject(Error('MilkDrop could not load. Reopen to retry.')); };
+      document.head.appendChild(script);
+    }));
+  }
+  document.querySelector('#show-milk').addEventListener('click',async ()=>{
+    milk.showModal();const run=++milkRun;
+    milkTrack.textContent=title.textContent;
+    milkName.textContent='Loading presets…';
+    try {
+      await loadMilk();
+      if(!milk.open || run!==milkRun)return;
+      milkCanvas=document.createElement('canvas');
+      milk.prepend(milkCanvas);
+      milkView=window.HarmonicastMilk.create(milkCanvas, name=>{milkName.textContent=name;},milkFailed);
+      milkNext.disabled=false;
+      revealMilk();pollMilk(run);
+    } catch (e) { if(run===milkRun)milkFailed(e.message || 'MilkDrop is unavailable.'); }
+  });
+  milkNext.addEventListener('click',()=>{if(milkView)milkView.next();revealMilk();});
+  document.querySelector('#milk-close').addEventListener('click',()=>milk.close());
+  milk.addEventListener('close',stopMilk);
+  for(const event of ['pointermove','pointerdown','keydown','focusin']) milk.addEventListener(event,revealMilk);
+  milk.addEventListener('keydown',e=>{
+    if(e.key==='ArrowRight'){e.preventDefault();milkNext.click();}
+  });
+  document.addEventListener('visibilitychange',()=>{ if(document.hidden && milkView)milkView.play(false); });
+
   var lastActivity = Date.now(), priorFocus = null;
   var attract = document.querySelector('#attract');
   function wake() {

@@ -60,6 +60,34 @@ class SettingsScreenTest {
         screenshot("equalizer-tv")
     }
 
+    @Test fun transitionsCanBeChangedDirectlyWithoutLosingTheOverlapOrEnablingRatings() {
+        setup()
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("harmonicast", Context.MODE_PRIVATE)
+        val storage = AppStorage(prefs).storage
+        open("Playback")
+        compose.onNodeWithText("Smart").assertIsSelected()
+        compose.onNodeWithContentDescription("Maximum overlap: 8 seconds").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Level volume").assertIsOff()
+        screenshot("smart-transitions")
+        compose.onNodeWithContentDescription("Increase Maximum overlap").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Level volume").performScrollTo().performClick()
+        for (mode in listOf(TransitionMode.GAPLESS, TransitionMode.OFF, TransitionMode.SMART)) {
+            compose.onNodeWithText(mode.label).performScrollTo().performClick()
+            compose.onNodeWithText(mode.label).assertIsSelected()
+            if (mode == TransitionMode.SMART) compose.onNodeWithText("9 seconds").assertExists()
+            else compose.onNodeWithText("Maximum overlap").assertDoesNotExist()
+            compose.runOnIdle {
+                assertEquals(TransitionSettings(mode, 9, true), TransitionSettings.read(storage))
+                assertFalse(vm.automaticPlexRatings)
+            }
+        }
+        compose.onNodeWithText("Back").performScrollTo().performClick()
+        open("Playback")
+        compose.onNodeWithText("Smart").assertIsSelected()
+        compose.onNodeWithText("9 seconds").assertExists()
+        compose.onNodeWithContentDescription("Level volume").assertIsOn()
+    }
+
     @Test fun trackRadioDistanceSliderSavesAndRestoresDefault() {
         setup()
         open("Artist Radio")

@@ -19,21 +19,47 @@ import kotlinx.coroutines.delay
 /** Small, decimated PCM window. Audio processing never waits for the UI or draws anything. */
 internal object DemoAudio {
     @Volatile var enabled = false
+    @Volatile var captureWave = false
+    @Volatile var wave = ByteArray(1024) { 128.toByte() }
+        private set
+    private var buffer = ByteArray(1024)
+    private var cursor = 0
+    @Volatile private var lastDisplayPoll = Long.MIN_VALUE
+    @Volatile private var measured = Long.MIN_VALUE
+    // A short lease avoids analyzing audio for a closed PC display.
+    fun displayBands(): List<Float> {
+        val now = System.nanoTime()
+        lastDisplayPoll = now
+        return if (measured != Long.MIN_VALUE && now - measured in 0..650_000_000L) levels else List(8) { 0f }
+    }
     @Volatile var levels: List<Float> = List(8) { 0f }; private set
     @Volatile var updatedAt = 0L; private set
     private val samples = DoubleArray(512)
     private var count = 0
     private var skip = 0
     @Synchronized fun consume(pcm: ByteBuffer, channels: Int, sampleRate: Int) {
-        if (!enabled) { count = 0; skip = 0; return }
+        val capture = captureWave
+        val bands = enabled || (lastDisplayPoll != Long.MIN_VALUE && System.nanoTime() - lastDisplayPoll in 0..2_000_000_000L)
+        if (!capture) cursor = 0
+        if (!bands) { count = 0; skip = 0 }
+        if ((!bands && !capture) || channels < 1 || sampleRate < 1) return
         val input = pcm.duplicate().order(pcm.order())
         while (input.remaining() >= channels * 2) {
             var sample = 0.0
             repeat(channels) { sample += input.short / 32768.0 }
-            if (++skip % 4 != 0) continue
+            if (capture) {
+                buffer[cursor++] = (128 + (sample / channels * 128).toInt()).coerceIn(0, 255).toByte()
+                if (cursor == buffer.size) {
+                    wave = buffer
+                    buffer = ByteArray(1024)
+                    cursor = 0
+                }
+            }
+            if (!bands || ++skip % 4 != 0) continue
             samples[count++] = sample / channels
             if (count == samples.size) {
                 levels = spectrum(samples, sampleRate / 4)
+                measured = System.nanoTime()
                 updatedAt = android.os.SystemClock.elapsedRealtime()
                 count = 0
             }
@@ -55,7 +81,7 @@ internal object DemoAudio {
         }
 }
 
-internal enum class DemoScene(val title: String) { OFF("Off"), PLASMA("Plasma"), STARFIELD("Starfield"), WIREFRAME("Wireframe") }
+internal enum class DemoScene(val title: String) { OFF("Off"), MILKDROP("MilkDrop"), PLASMA("Plasma"), STARFIELD("Starfield"), WIREFRAME("Wireframe") }
 internal class DemoSettings(context: Context) {
     private val prefs = context.getSharedPreferences("device_visualizer", Context.MODE_PRIVATE)
     var scene: DemoScene
@@ -90,7 +116,7 @@ internal class DemoSettings(context: Context) {
         val primary = if (neon) Color.Cyan else colors.primary
         val secondary = if (neon) Color.Magenta else colors.secondary
         when(scene) {
-            DemoScene.OFF -> Unit
+            DemoScene.OFF, DemoScene.MILKDROP -> Unit
             DemoScene.PLASMA -> {
                 val columns = 48; val rows = 28
                 val w = size.width / columns; val h = size.height / rows

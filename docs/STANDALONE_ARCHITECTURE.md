@@ -4,9 +4,29 @@
 
 The Android app owns its queue, playback, preferences and local listening state.
 It connects directly to Plex for authentication, library browsing, streaming,
-artwork and supported rating/history updates. Shared libraries permit listening;
-Plex writes and room hosting require owner access. Android Auto controls this
-same local playback through Media3.
+artwork and supported rating/history updates. Shared users can listen, host
+rooms and rate tracks on their own accounts. Server history updates and manual
+playlist edits are limited to owner sources. Android Auto controls this same
+local playback through Media3.
+
+### Smart playback preview
+
+The app queue is authoritative. Each occurrence has its own local identifier.
+A prediction checks the queue generation, exact head and repeat eligibility
+again at the playback boundary. An ordered join uses a private Media3 item.
+A measured overlap starts a separate player near the ending and transfers the
+session to that player without restarting the track. The session exposes
+the current song while the browser serves the request queue. A room receiver
+does not participate in this local handoff.
+
+Plex playlist runs keep repeated occurrences. Local smart lists freeze the
+matching track IDs at launch. Large orders live under the app’s no-backup
+directory. Only a page of metadata is fetched at a time. A continuation
+counts preceding collection entries. Play next also records that the rest
+of the collection precedes existing requests. The next individual request
+restores request priority in the same write that updates the queue. Profile
+changes clear incompatible state and invalidate old work.
+See [Smart playback](SMART_PLAYBACK.md) for controls and failure behavior.
 
 ## Nearby rooms
 

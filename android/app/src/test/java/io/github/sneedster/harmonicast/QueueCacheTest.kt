@@ -81,6 +81,46 @@ class QueueCacheTest {
         store.resetCacheWork(source)
         assertNotEquals(nextVersion, store.version(source, song(2).id, false))
     }
+    @Test fun cacheVersionsStayBoundedOverThousandsOfSongsAndDoNotTouchExplicitSaves() {
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", OfflineStore.digest("abc"))
+        val tag = OfflineStore.cacheTag(source)
+        val savedKey = OfflineStore.workName(source, song(1).id)
+        val other = OfflineStore.cacheWorkName(source.copy(libraryKey = "99"), song(1).id)
+        val versions = org.json.JSONObject().put(savedKey, "unchanged").put(other, "separate")
+        repeat(1000) { versions.put("$tag:stale-$it", "expired") }
+        var previous = emptyList<String>()
+        for (i in 1..10_000 step 10) {
+            val ids = List(12) { song(i + it).id }
+            assertTrue(OfflineStore.updateCacheVersions(versions, tag, previous, ids))
+            assertEquals(15, versions.length())
+            previous = ids
+        }
+        assertFalse(OfflineStore.updateCacheVersions(versions, tag, previous, previous))
+        assertEquals("unchanged", versions.getString(savedKey))
+        assertEquals("separate", versions.getString(other))
+    }
+
+    @Test fun aReturningTrackRejectsAnOldDownloadAndAllReadersSeeTheReplacement() {
+        val reader = OfflineStore(context)
+        val song = song(1)
+        store.syncQueueCache(source, listOf(song))
+        val old = store.version(source, song.id, false)
+        complete(song)
+        assertEquals(song.title, reader.song(source, song.id)!!.title)
+        store.syncQueueCache(source, emptyList())
+        assertNull(reader.uri(source, song.id))
+        store.syncQueueCache(source, listOf(song))
+        assertNotEquals(old, store.version(source, song.id, false))
+        val partial = store.partial(source, song.id).apply { writeBytes(ByteArray(1024)) }
+        assertTrue(runCatching { store.commit(source, song, partial, old, saved = false) }.isFailure)
+        assertNull(reader.uri(source, song.id))
+        complete(song.copy(title = "Updated"))
+        assertEquals("Updated", reader.song(source, song.id)!!.title)
+        assertNull(reader.song(source.copy(accountToken = "other"), song.id))
+        store.clearAll()
+        assertNull(reader.uri(source, song.id))
+    }
+
     @Test fun mobileCacheDefaultIsIndependentOfWifiSavedDownloads() {
         assertTrue(store.cacheSettings.enabled)
         assertEquals(12, store.cacheSettings.count)
@@ -145,6 +185,37 @@ class QueueCacheTest {
         assertEquals(song(99).id, core.queue.songs().first().id)
         assertEquals(12, core.queue.songs().size)
     }
+    @Test fun aOneTrackFileBudgetStillPreparesTheNextShuffleTrack() = runBlocking {
+        store.cacheSettings.count = 1
+        val api = AppStorage(context.getSharedPreferences("cache-one-file", Context.MODE_PRIVATE), context)
+        api.profile.savePersonalSource(source)
+        ReplayWindow(api.storage).days = 0
+        val http = object : PlexHttp {
+            override suspend fun request(url: String, method: String, headers: Map<String, String>, form: Map<String, String>): String {
+                val offset = android.net.Uri.parse(url).getQueryParameter("X-Plex-Container-Start")!!.toInt()
+                val id = offset + 1
+                return """{"MediaContainer":{"totalSize":300,"offset":$offset,"Metadata":[
+                    {"ratingKey":"$id","type":"track","title":"Track $id","grandparentTitle":"Artist",
+                    "librarySectionID":"7","Media":[{"Part":[{"key":"/audio/$id"}]}]}]}}"""
+            }
+        }
+        val core = LocalHarmonicastCore(source, api.storage, LocalPlexClient(api.storage, http), store)
+        val deck = ShuffleDeck(300, 11243)
+        api.storage.write(mapOf(ShuffleDeck.KEY to deck.encode()))
+        core.queue.resetAutomaticTail(MixDiscovery.SHUFFLE)
+        core.playback.publish(song(900), true, true)
+        for (position in deck.positions().take(16)) {
+            core.queue.enableAutomaticPlayback()
+            val prepared = core.prepareNext(requirePlayable = true)!!
+            assertEquals(song(position + 1).id, prepared.song.id)
+            assertEquals(1, core.queue.songs().size)
+            assertTrue(core.consumePrepared(prepared))
+            core.playback.publish(prepared.song, true, true)
+            assertEquals(1, store.cacheSettings.count)
+        }
+        assertEquals(16, ShuffleDeck.progress(api.storage.read(ShuffleDeck.KEY))?.cursor)
+    }
+
     @Test fun singleTrackTopUpAvoidsBothCurrentAndQueuedAlbums() = runBlocking {
         store.cacheSettings.count = 3
         for (blockedAlbumInQueue in listOf(false, true)) {

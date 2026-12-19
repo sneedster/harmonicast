@@ -43,24 +43,51 @@ class OkHttpPlexHttp(
     ): String = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(url)
         headers.forEach { (name, value) -> builder.header(name, value) }
+        val mutation = method == "DELETE" || (method != "GET" && builder.build().url.pathSegments.contains("playlists"))
         if (method != "GET") {
             val body = FormBody.Builder().apply { form.forEach { (name, value) -> add(name, value) } }.build()
-            builder.method(method, body)
+            // Even a 503 with Retry-After: 0 must not replay an append or create request.
+            builder.method(method, if (!mutation) body else object : okhttp3.RequestBody() {
+                override fun contentType() = body.contentType()
+                override fun contentLength() = body.contentLength()
+                override fun isOneShot() = true
+                override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
+            })
         }
-        val transport = if (method == "DELETE") client.newBuilder().retryOnConnectionFailure(false)
+        val transport = if (mutation) client.newBuilder().retryOnConnectionFailure(false)
             .followRedirects(false).followSslRedirects(false).callTimeout(25, java.util.concurrent.TimeUnit.SECONDS).build() else client
-        transport.newCall(builder.build()).execute().use { response ->
+        val request = builder.build()
+        val call = transport.newCall(request)
+        val limit = if (request.url.encodedPath.endsWith("/loudness")) minOf(maxResponseBytes ?: Long.MAX_VALUE, 1_200_000L)
+            else maxResponseBytes
+        if (method != "GET") return@withContext body(call.execute(), limit)
+        // Cancelling a stale search, queue lookup or analysis deadline must
+        // release its connection too. Never let optional analysis stall a join.
+        kotlinx.coroutines.suspendCancellableCoroutine { result ->
+            result.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    result.resumeWith(Result.failure(e))
+                }
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    result.resumeWith(runCatching { body(response, limit) })
+                }
+            })
+        }
+    }
+
+    private fun body(value: okhttp3.Response, limit: Long?): String =
+        value.use { response ->
             if (!response.isSuccessful) throw PlexRequestFailure(response.code)
-            if (maxResponseBytes == null) response.body?.string().orEmpty()
+            if (limit == null) response.body?.string().orEmpty()
             else {
                 val source = response.body?.source()
-                source?.request(maxResponseBytes + 1)
+                source?.request(limit + 1)
                 val bytes = source?.buffer?.readByteArray() ?: byteArrayOf()
-                check(bytes.size <= maxResponseBytes) { "Plex response is too large" }
+                check(bytes.size <= limit) { "Plex response is too large" }
                 bytes.toString(Charsets.UTF_8)
             }
         }
-    }
 }
 
 /** Direct Plex authentication and accessible source discovery for personal mode. */
@@ -237,24 +264,30 @@ class LocalPlexClient(
                 item.optString("thumb").takeIf { it.startsWith('/') }?.let { authenticatedUrl(source, it) },
                 kind, item.optInt("year").takeIf { it > 0 }, item.optString("summary"))
         }
+        check(container.optInt("offset", offset) == offset) { "Plex returned a different collection page" }
         val consumed = container.optInt("size", raw.size).coerceAtLeast(raw.size)
-        val next = offset + consumed
+        val next = Math.addExact(offset, consumed)
         val more = if (container.has("totalSize")) next < container.optInt("totalSize") else raw.size >= 40
-        return LibraryPage(entries, next.takeIf { consumed > 0 && more })
+        return LibraryPage(entries, next.takeIf { consumed > 0 && more }, container.optInt("totalSize", -1).takeIf { it >= 0 })
     }
 
     suspend fun albumTracks(source: PersonalPlexSource, id: String): List<Song> {
         val key = collectionKey(source, id)
         val album = metadataArray(serverContainer(source.baseUrl, source.token, "/library/metadata/$key")).firstOrNull()
-        require(album?.optString("librarySectionID") == source.libraryKey) { "Album belongs to another library" }
+        require(album?.optString("librarySectionID") == source.libraryKey && album.optString("ratingKey") == key &&
+            (album.optString("type") == "album" || album.optInt("type") == 9)) { "Album belongs to another library" }
         val result = mutableListOf<Song>()
         var offset = 0
         do {
             val container = serverContainer(source.baseUrl, source.token,
                 "/library/metadata/$key/children?X-Plex-Container-Start=$offset&X-Plex-Container-Size=100")
+            require(container.optInt("offset", offset) == offset) { "Plex returned a different album page" }
             val raw = metadataArray(container)
-            result += songs(source, container)
-            offset += raw.size
+            result += raw.filter { row ->
+                row.optString("parentRatingKey", key) == key && row.optString("librarySectionID", source.libraryKey) == source.libraryKey
+            }.mapNotNull { mapSong(source, it) }
+            offset = Math.addExact(offset, raw.size)
+            check(raw.isNotEmpty() || container.optInt("totalSize", offset) == offset) { "Incomplete album" }
         } while (raw.isNotEmpty() && offset < container.optInt("totalSize", offset))
         return result
     }
@@ -279,6 +312,23 @@ class LocalPlexClient(
         return tracks.take(100)
     }
 
+    internal suspend fun findTracks(source: PersonalPlexSource, query: String, offset: Int): TrackSearchPage {
+        require(offset >= 0)
+        val term = query.trim()
+        if (term.isEmpty()) return TrackSearchPage(emptyList(), 0)
+        val container = serverContainer(source.baseUrl, source.token,
+            "/library/sections/${source.libraryKey}/search?type=10&query=${encodePlex(term)}&X-Plex-Container-Start=$offset&X-Plex-Container-Size=40")
+        check(container.optInt("offset", offset) == offset) { "Plex returned a different song page" }
+        val rows = metadataArray(container)
+        val next = Math.addExact(offset, rows.size)
+        val total = container.optInt("totalSize", next)
+        val more = if (container.has("totalSize")) next < total else rows.size >= 40
+        val playable = rows.filter {
+            it.isNull("librarySectionID") || it.optString("librarySectionID") == source.libraryKey
+        }.mapNotNull { mapSong(source, it) }.filter { it.streamUri != null }.distinctBy { it.id }
+        return TrackSearchPage(playable, total, next.takeIf { more && rows.isNotEmpty() })
+    }
+
     suspend fun searchPage(source: PersonalPlexSource, query: String, offset: Int, limit: Int, tolerant: Boolean = true): TrackSearchPage {
         require(offset >= 0 && limit > 0)
         val term = query.trim()
@@ -293,8 +343,9 @@ class LocalPlexClient(
             val amount = minOf(200, limit - result.size)
             val body = serverContainer(source.baseUrl, source.token,
                 "$base&X-Plex-Container-Start=$cursor&X-Plex-Container-Size=$amount")
+            check(body.optInt("offset", cursor) == cursor) { "Plex returned a different result page" }
             val rows = metadataArray(body)
-            total = body.optInt("totalSize", cursor + rows.size)
+            total = body.optInt("totalSize", Math.addExact(cursor, rows.size))
             result += songs(source, body).take(limit - result.size)
             if (rows.isEmpty()) break
             cursor = Math.addExact(cursor, rows.size)
@@ -303,13 +354,19 @@ class LocalPlexClient(
             val words = term.split(Regex("[^\\p{L}\\p{N}]+" )).filter { it.isNotBlank() }
             val anchor = words.firstOrNull { it.length >= 3 }
             if (words.size > 1 && anchor != null) {
-                val candidates = searchPage(source, anchor, 0, 1000, tolerant = false)
-                require(candidates.total <= 1000) { "Search is too broad. Include more of the track or artist name." }
-                val matches = candidates.songs.filter { punctuationSearchMatches(it, term) }
-                return TrackSearchPage(matches.drop(offset).take(limit), matches.size)
+                // Keep only the matches and advance by raw Plex offsets. Common
+                // words can have thousands of hits before a punctuation variant.
+                val matches = mutableListOf<Song>()
+                var start = 0
+                do {
+                    val candidates = searchPage(source, anchor, start, 200, tolerant = false)
+                    matches += candidates.songs.filter { punctuationSearchMatches(it, term) }
+                    start = candidates.nextOffset?.takeIf { it > start } ?: break
+                } while (true)
+                return TrackSearchPage(matches.drop(offset).take(limit), matches.size, (offset + limit).takeIf { it < matches.size })
             }
         }
-        return TrackSearchPage(result, if (total == Int.MAX_VALUE) 0 else total)
+        return TrackSearchPage(result, if (total == Int.MAX_VALUE) 0 else total, cursor.takeIf { it > offset && it < total })
     }
 
     suspend fun search(source: PersonalPlexSource, query: String, expandAlbums: Boolean = true, expandArtists: Boolean = true): List<Song> {
@@ -496,14 +553,13 @@ class LocalPlexClient(
         // Plex documents metadata/nearest as sonic track similarity, not similar-artist metadata.
         // https://developer.plex.tv/pms/ — Get nearest tracks to metadata item.
         val ratingKey = ratingKey(source, id)
-        return songs(
-            source,
-            serverContainer(
-                source.baseUrl,
-                source.token,
-                "/library/metadata/$ratingKey/nearest?limit=${limit.coerceIn(1, 500)}&maxDistance=$maxDistance",
-            ),
-        ).filter { it.id != id }
+        require(maxDistance.isFinite() && maxDistance in 0.01..1.0)
+        val response = serverContainer(source.baseUrl, source.token,
+            "/library/metadata/$ratingKey/nearest?limit=${limit.coerceIn(1, 500)}&maxDistance=$maxDistance")
+        return metadataArray(response).filter { row ->
+            row.optString("librarySectionID", response.optString("librarySectionID")) == source.libraryKey &&
+                row.optDouble("distance", 0.0) in 0.0..maxDistance
+        }.mapNotNull { mapSong(source, it) }.filter { it.id != id && it.streamUri != null }
     }
 
     /** Direct artist relationships intersected with a fixed seed's sonic neighborhood. */
@@ -541,37 +597,105 @@ class LocalPlexClient(
 
     suspend fun playlists(source: PersonalPlexSource): List<PlexPlaylist> {
         val container = serverContainer(source.baseUrl, source.token, "/playlists?playlistType=audio")
-        return metadataArray(container).mapNotNull { item ->
-            val key = item.optString("ratingKey")
-            val title = item.optString("title")
-            if (!key.matches(Regex("\\d+")) || title.isBlank()) null
-            else PlexPlaylist("plex-playlist:${encodePlex(source.machineIdentifier)}:$key", title, item.optInt("leafCount"))
-        }.sortedBy { it.title.lowercase() }
+        return metadataArray(container).mapNotNull { it.playlist(source) }.sortedBy { it.title.lowercase() }
     }
 
-    suspend fun playlistTracks(source: PersonalPlexSource, id: String): List<Song> {
-        val prefix = "plex-playlist:${encodePlex(source.machineIdentifier)}:"
-        require(id.startsWith(prefix)) { "Plex playlist belongs to another server" }
-        val key = id.removePrefix(prefix).takeIf { it.matches(Regex("\\d+")) }
-            ?: throw IllegalArgumentException("Invalid Plex playlist id")
-        val path = "/playlists/$key/items"
-        return songs(source, serverContainer(source.baseUrl, source.token, path))
-            .filter { it.id.startsWith("plex:${encodePlex(source.machineIdentifier)}:") && it.streamUri != null }
+    internal suspend fun editPlaylist(source: PersonalPlexSource, action: PlaylistEdit): String? =
+        withContext(Dispatchers.IO) {
+            PlaylistEditor(source, storage, this@LocalPlexClient) { method, path ->
+                http.request(source.baseUrl.trimEnd('/') + path, method, headers(source.token))
+            }.edit(action)
+        }
+
+    suspend fun playlistTracks(source: PersonalPlexSource, id: String): List<Song> = withContext(Dispatchers.IO) {
+        val key = playlistKey(source, id)
+        val first = serverContainer(source.baseUrl, source.token, "/playlists/$key/items")
+        val tracks = songs(source, first).filter { it.streamUri != null }.toMutableList()
+        var offset = first.optJSONArray("Metadata")?.length() ?: 0
+        val total = first.optInt("totalSize", offset)
+        check(first.optInt("offset", 0) == 0 && total >= offset) { "Plex returned a different playlist" }
+        // Some servers apply their own limit to an unbounded request. Advance
+        // by raw items so unavailable rows and duplicate songs keep their places.
+        while (offset < total) {
+            val page = playlistRows(source, key, offset)
+            check(page.optInt("totalSize", total) == total) { "Playlist changed while loading" }
+            val count = page.optJSONArray("Metadata")?.length() ?: 0
+            check(count > 0 && count <= total - offset) { "Plex did not return the complete playlist" }
+            tracks += songs(source, page).filter { it.streamUri != null }
+            offset += count
+        }
+        tracks
     }
+
+    private suspend fun playlistRows(source: PersonalPlexSource, key: String, offset: Int) =
+        serverContainer(source.baseUrl, source.token,
+            "/playlists/$key/items?X-Plex-Container-Start=$offset&X-Plex-Container-Size=100")
+            .also { require(it.optInt("offset", offset) == offset) { "Plex returned a different playlist page" } }
 
     suspend fun playlistPage(source: PersonalPlexSource, id: String, offset: Int = 0): PlaylistTrackPage {
         require(offset >= 0) { "Invalid playlist offset" }
-        val prefix = "plex-playlist:${encodePlex(source.machineIdentifier)}:"
-        require(id.startsWith(prefix)) { "Plex playlist belongs to another server" }
-        val key = id.removePrefix(prefix).takeIf { it.matches(Regex("\\d+")) }
-            ?: throw IllegalArgumentException("Invalid Plex playlist id")
-        val container = serverContainer(source.baseUrl, source.token,
-            "/playlists/$key/items?X-Plex-Container-Start=$offset&X-Plex-Container-Size=100")
-        val count = metadataArray(container).size
-        val next = offset + count
+        val container = playlistRows(source, playlistKey(source, id), offset)
+        val rows = container.optJSONArray("Metadata")
+        val count = rows?.length() ?: 0
+        val next = Math.addExact(offset, count)
         val total = container.optInt("totalSize", -1)
-        return PlaylistTrackPage(songs(source, container).filter { it.streamUri != null },
-            if (count == 0 || (total >= 0 && next >= total) || (total < 0 && count < 100)) null else next)
+        require(total < 0 || (next <= total && (count > 0 || next == total))) { "Plex returned an incomplete page" }
+        val tracks = mutableListOf<Song>()
+        val occurrences = mutableListOf<PlaylistOccurrence?>()
+        val positions = mutableListOf<Int>()
+        for (index in 0 until count) {
+            val row = rows?.optJSONObject(index) ?: continue
+            if (row.optString("librarySectionID", source.libraryKey) != source.libraryKey ||
+                (row.optString("type", "track") != "track" && row.optInt("type") != 10)) continue
+            val song = mapSong(source, row)?.takeIf { it.streamUri != null } ?: continue
+            tracks += song
+            occurrences += row.occurrence(source, offset + index)
+            positions += offset + index
+        }
+        return PlaylistTrackPage(tracks, if (count == 0 || (total >= 0 && next >= total) ||
+            (total < 0 && count < 100)) null else next, occurrences, total.takeIf { it >= 0 }, positions)
+    }
+
+    /** Load every release for the exact selected artist, with raw row pagination. */
+    internal suspend fun artistTracks(source: PersonalPlexSource, artist: LibraryEntry): List<Song> {
+        require(artist.kind == BrowseKind.ARTISTS)
+        val key = collectionKey(source, artist.id)
+        val details = metadataArray(serverContainer(source.baseUrl, source.token, "/library/metadata/$key"))
+            .firstOrNull { it.optString("ratingKey") == key }
+        require(details?.optString("librarySectionID") == source.libraryKey && details.optString("type") == "artist") {
+            "Choose an artist from the current library"
+        }
+        val result = mutableListOf<Song>()
+        var offset = 0
+        do {
+            val page = serverContainer(source.baseUrl, source.token,
+                "/library/metadata/$key/allLeaves?type=10&X-Plex-Container-Start=$offset&X-Plex-Container-Size=200")
+            val rows = metadataArray(page)
+            require(page.optInt("offset", offset) == offset) { "Artist page changed while loading" }
+            result += rows.filter {
+                it.optString("grandparentRatingKey") == key &&
+                    (it.isNull("librarySectionID") || it.optString("librarySectionID") == source.libraryKey)
+            }.mapNotNull { mapSong(source, it) }.filter { it.streamUri != null }
+            offset = Math.addExact(offset, rows.size)
+        } while (rows.isNotEmpty() && offset < page.optInt("totalSize", offset))
+        return result
+    }
+
+    /** Server analysis supplies the ordering. Never invent a route with random filler. */
+    internal suspend fun sonicJourney(source: PersonalPlexSource, from: Song, to: Song): List<Song> {
+        val start = ratingKey(source, from.id)
+        val end = ratingKey(source, to.id)
+        require(start != end) { "Choose two different songs" }
+        val response = serverContainer(source.baseUrl, source.token,
+            "/library/sections/${source.libraryKey}/computePath?startID=$start&endID=$end&count=16&maxDistance=0.25")
+        val rows = metadataArray(response)
+        if (rows.isEmpty()) return emptyList()
+        if (rows.any { it.optString("librarySectionID", response.optString("librarySectionID")) != source.libraryKey }) return emptyList()
+        val path = rows.mapNotNull { mapSong(source, it) }
+        if (path.size != rows.size || path.first().id != from.id || path.last().id != to.id ||
+            path.any { it.streamUri == null }) return emptyList()
+        return path.filterIndexed { index, song -> song.id != to.id || index == path.lastIndex }
+            .distinctBy { it.id }.map { it.copy(isManual = true, isPlaylistTrack = true, origin = SongOrigin.JOURNEY) }
     }
 
     suspend fun artist(source: PersonalPlexSource, query: String): LibraryArtistBrowse? {
@@ -656,6 +780,33 @@ class LocalPlexClient(
         val path = "/:/rate?identifier=com.plexapp.plugins.library&key=$key&rating=$quantized"
         http.request(authenticatedUrl(source, path), method = "PUT", headers = headers(source.token))
         return quantized
+    }
+
+    /** Follow only the selected file's audio stream. Some servers have no analysis. */
+    internal suspend fun trackSound(source: PersonalPlexSource, id: String, includeEdges: Boolean): TrackSound? {
+        val item = metadata(source, id) ?: return null
+        if (item.optString("ratingKey") != ratingKey(source, id)) return null
+        val media = item.optJSONArray("Media") ?: return null
+        val part = (0 until media.length()).asSequence().mapNotNull { media.optJSONObject(it)?.optJSONArray("Part") }
+            .flatMap { parts -> (0 until parts.length()).asSequence().mapNotNull(parts::optJSONObject) }
+            .firstOrNull { it.optString("key").startsWith('/') } ?: return null
+        val streams = part.optJSONArray("Stream") ?: return null
+        val audio = (0 until streams.length()).mapNotNull(streams::optJSONObject).filter { it.optInt("streamType") == 2 }
+        val stream = audio.firstOrNull { it.optBoolean("selected") } ?: audio.firstOrNull() ?: return null
+        val duration = item.optLong("duration")
+        val streamId = stream.optString("id")
+        val edges = if (includeEdges && streamId.matches(Regex("[0-9]+")) && duration in 20_000..7_200_000) {
+            try {
+                val curve = http.request("${source.baseUrl.trimEnd('/')}/library/streams/$streamId/loudness",
+                    headers = headers(source.token) + ("Accept" to "text/plain"))
+                SmartTransitions.analyze(curve, duration)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { null }
+        } else null
+        fun number(key: String) = stream.optDouble(key).takeIf { it.isFinite() }
+        return TrackSound(duration, item.optString("parentRatingKey").takeIf { it.matches(Regex("[0-9]+")) },
+            item.optInt("parentIndex").takeIf { it > 0 }, item.optInt("index").takeIf { it > 0 },
+            number("gain"), number("peak"), number("albumGain"), number("albumPeak"), edges)
     }
 
     private suspend fun metadata(source: PersonalPlexSource, id: String): JSONObject? {

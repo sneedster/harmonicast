@@ -1,5 +1,179 @@
 # Android validation
 
+## Smart playback preview · 2026-12-18
+
+The [GitHub prerelease](https://github.com/sneedster/harmonicast/releases/tag/v1.1.33-preview)
+uses the signed APK built from local Android sources at `66b333d` on
+`feature/smart-mixing`, based on v1.1.32 at `497c4e3`. The public tag
+contains a snapshot of the same Android source tree with updated documentation.
+See the [smart playback guide](SMART_PLAYBACK.md) for controls and phone checks.
+
+| Check | Result |
+| --- | --- |
+| Signed APK | `android/releases/harmonicast-1.1.33-preview.apk` |
+| Package | `io.github.sneedster.harmonicast` · `1.1.33-preview` · version code 98 |
+| APK SHA-256 | `92a04576489eddd111f46e7fd13f683ab33136745749b4c9e3ab5913f12fc77f` |
+| Upgrade identity | `apksigner verify --print-certs` passed. The signing certificate matches the locally verified v1.1.32 APK (97). |
+| Android checks | 628 tests in 84 isolated classes, no failures, errors or skips. Debug assembly, debug lint and signed release assembly with vital lint passed. |
+| Lint | Zero errors and 39 warnings. The same warnings were present in v1.1.32. |
+| Companion checks | 16 script tests, 3 relay tests and 4 browser suites for acquisition, display recovery, kiosk/guest controls and MilkDrop passed. |
+
+The full unit suite ran on `1517fde`. Debug lint then flagged eleven uses
+of a Media3 API on one queue control helper. The only code change after
+those tests was adding `@OptIn(UnstableApi::class)` to that helper. Debug
+lint and the signed release build ran on the annotated sources.
+
+The queue helper's JVM instructions matched across the tested JAR and new
+debug and release classes after normalizing constant pool indices and
+spacing. The signed APK passed ZIP integrity and alignment
+checks. The manifest matched v1.1.32 apart from version fields, including
+all 16 permission declarations. The APK is non-debuggable.
+
+To verify the prerelease download, save both release assets in one folder.
+Run this command from that folder.
+
+```bash
+sha256sum -c harmonicast-1.1.33-preview.apk.sha256
+```
+
+To rebuild with the project’s release keystore configured, use Java 21 and
+Android SDK 35. The release script runs the Android checks before signing.
+
+```bash
+VERSION_NAME=1.1.33-preview VERSION_CODE=98 ./android/build-release.sh
+```
+
+A separate rebuild can have a different digest. Use
+version code **99 or higher** for the next stable release. The preview uses
+the existing app ID and data. Android normally blocks installing v1.1.32 over
+it because that release has a lower version code.
+
+### Player and queue checks
+
+- `SessionHandoffTest` plays generated 44.1 kHz, stereo, 16-bit WAV data through
+  the service, ExoPlayer and the app’s audio processor under Robolectric. Two
+  eight-second album tracks reached one simulated Android output in order.
+  All 2,822,400 PCM bytes matched, including both sides of the join. The
+  fixture uses silence for the initial 20 ms to accommodate Media3’s startup
+  ramp. Both tracks received one completion each.
+- A second test uses two players, controlled output clocks, a generated
+  loudness profile and a connected Media3 browser. It checks simultaneous
+  gain changes, adoption of the already playing decoder, retained position,
+  controller pause and seek, visibility of only the current song, and private
+  media URI removal. Further tests exercise missing analysis, slow startup,
+  interruptions, retries, manual skips, setting changes and late requests.
+- After prepare, Media3 forwarded the decoder's one-track view of the
+  available buttons to a connected controller. Previous could disappear.
+  A connected browser now makes three rapid skips through two identical
+  entries, goes back and returns to the same song without consuming the
+  queued successor. A separate check pauses and resumes an active blend,
+  then uses Next and verifies the incoming intro never starts over.
+- In a separate timing exercise on the same classes as the unit suite, seven
+  handoff, gapless, late request and controller cases ran alongside the
+  play-count check. All eight passed five rounds each, 40 cases total.
+  A further round using the annotated debug classes passed all eight cases.
+- A controller could restart audio on Next while paused. The regression
+  test verifies silent navigation through Next, Previous and the app’s Next
+  action, then checks that starting a collection plays exactly one song.
+- The car browser previously returned 39 tracks for a 20-row request.
+  Media3 logged an exception even though the original assertion passed.
+  Three tests reproduced the error. The 15 Android Auto browse and search
+  tests now pass. They check 20 and 19 rows in order, one-row pages, nested folders,
+  smart lists and a page calculation that would overflow a 32-bit integer.
+- A request committed just before Media3’s automatic item change exposed
+  an ordering race. A 10 ms successor caused all five runs of a separate
+  reproduction to stall before the repair. All five resumed the request
+  afterward, as did eight ordinary-length runs. The checked-in tests cover
+  both callback orders. The displaced track remains available in the queue.
+- The timeline fixture now sends the real end-of-playback callback. It
+  waits for one completed event in local history and checks one stopped
+  report to the fake Plex server, with no separate scrobble request.
+- A deliberately missing audio file used to yield a silent player and a skip
+  entry when moving on. After the repair, two taps on Retry reopen the
+  same song once and leave the following song queued. Choosing Next instead
+  leaves the failed song out of skip history and automatic rating updates.
+- The notification control test on simulated Android 9 and 15 exercises the
+  actual Media3 Next action. A live action advances one track. Actions without
+  the current session route leave both the playing track and queue intact.
+  The legacy media browser still receives its binder. Physical controls need
+  a separate check, particularly after reconnecting a headset or car.
+- Play next previously allowed a waiting request to split an 88-track
+  playlist after track 40. With the fix, restarting at the boundary yields
+  track 41. A later request still takes priority. A seeded model in
+  `PlaylistPagesTest` compares 180 operations against the full unpaged
+  order, including duplicate tracks, edits, prefetching and restarts.
+- A separate simulation ran five seeds with 20,000 operations each using
+  just four song IDs to force duplicates. An independent queue model
+  matched the app across 88,546 entries and 3,922 recreated queue instances.
+  All 7,698 stale taps and 25,150 displaced preparations were rejected.
+  This exercise used in-memory storage and no Plex connection.
+- A separate concurrency exercise used eight clients of the same local
+  queue in 25 rounds. Four producers submitted owner, guest and acquisition
+  requests, including 1,000 duplicate deliveries. Four other clients
+  competed to play, promote or remove entries. Each of 3,000 unique
+  requests was accounted for exactly once. The run included 1,694 ordinary
+  dequeues, 353 prepared handoffs and 953 removals, with an empty queue
+  after each round. These counts depend on task scheduling.
+
+### Read-only checks and offline replays
+
+The following figures describe a snapshot of one Plex server. No real songs
+were marked played, no playlist edits were sent to it, and no server setting
+was changed.
+
+- Live read-only shuffle requests drew 100 distinct tracks across all ten
+  tenths of a 40,299-position section, using three queue instances. Four
+  picks were rated and 96 were unrated. Individual sessions can vary.
+- A separate local replay used one row per position with only rated, recent
+  and playable flags. With the seven-day filter, the selector reached all
+  40,184 eligible positions across 356 queue instances. With the filter off,
+  it reached all 40,299 across 357 instances. Neither replay repeated a
+  position before exhausting the pass. Neither included private phone history.
+- An offline planner check used 160 loudness profiles and 25,440 possible
+  ordered pairs, treating them as unrelated tracks. 158 profiles passed the
+  planner’s input checks. The planner selected 24,368 overlaps with a 7.3 s
+  median. None exceeded the 8 s setting or overlapped two regions classified
+  as foreground. Checking all 11 settings from 2 to 12 seconds produced
+  279,840 pairs and settings with 268,048 overlap plans. Over 5.6 million
+  sampled gain pairs stayed in range, followed the intended direction and
+  preserved the protected edges. Audibility needs a listening test.
+- The personal track index returned 1,592 direct hits for a common search.
+  An unplayed rule returned 37,214 matching positions. A 40,325-entry
+  playlist spanned 41 projected pages. Three sonic routes returned 12, 18
+  and 19 tracks. These operations used the server’s existing analysis.
+- All 14 regular playlists agreed on ID, GUID, title, creation time, duration
+  and count in the index and detail endpoints. Their update timestamps could
+  differ on reads. The editor checks those stable fields and verifies exact
+  occurrence IDs before moving or removing rows. All 28 sampled first and
+  last pages had the expected offset, count and item IDs. Actual mutations
+  were tested against fixtures only.
+
+### Shield and PC visualizer checks
+
+- The APK contains the renderer, all converted presets, both license notices
+  and the updated room display. Each asset was compared byte for byte to
+  the checkout. The renderer and converted presets were loaded directly
+  under a policy that disallows dynamic code evaluation.
+- A Chrome WebGL 2 session cycled through 87 distinct MilkDrop 1 presets
+  before any repeat. The paired display browser test exercised on-demand
+  loading, forward navigation, closing and reopening, reduced motion, and
+  stopping level requests. Its local room fixture observed no outside
+  requests or changes to playback.
+- A separate Chrome run used the TV's inline page and synthesized PCM input.
+  Screen pixel sums changed during playback and stayed constant on pause.
+  Android tests cover the TV setting, bundled script and processor inputs.
+  Physical Shield WebView availability, GPU load, frame rate, colors and
+  D-pad navigation are still unverified. See the [MilkDrop guide](MILKDROP.md).
+
+### Still needs a phone
+
+The simulated output cannot measure physical audio gaps, speaker or Bluetooth
+latency, focus during calls, battery use or car controls. Test a signed upgrade,
+an ordered live album, unrelated songs on shuffle, lock-screen and car controls,
+offline recovery, guest requests and room transfers. Use a disposable manual
+playlist to check server edits from a second client. The [listening guide](SMART_PLAYBACK.md)
+gives the order and expected behavior.
+
 ## v1.1.28 signed Android Auto search release — 2026-10-21
 
 Packaged the search repair as stable v1.1.28, version code 93, superseding the

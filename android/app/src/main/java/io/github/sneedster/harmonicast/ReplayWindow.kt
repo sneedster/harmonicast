@@ -32,7 +32,7 @@ internal class RecentTrackPlays(private val storage: ProfileStorage) {
         if (id.isBlank()) return@synchronized
         val values = read(nowMillis).toMutableMap()
         values[id] = maxOf(values[id] ?: 0L, nowMillis)
-        storage.write(mapOf(KEY to JSONObject(values as Map<*, *>).toString()))
+        storage.updatePlayback(mapOf(KEY to JSONObject(values as Map<*, *>).toString()))
     }
 
     private fun read(nowMillis: Long): Map<String, Long> {
