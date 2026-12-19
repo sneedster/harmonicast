@@ -1,5 +1,60 @@
 # Android validation
 
+## v1.1.33 · 2026-12-18
+
+The [stable release](https://github.com/sneedster/harmonicast/releases/tag/v1.1.33)
+uses the Android tree at `dc379f4`. Packaging ran separately from the
+debug build. Per-file checksums matched the same tracked Android sources
+before and after packaging.
+
+| Check | Result |
+| --- | --- |
+| Package | `io.github.sneedster.harmonicast` · `1.1.33` · version code 99 |
+| SHA-256 of `harmonicast-1.1.33.apk` | `dbf15fc4d7f0810a04fac74cbf8d42690404d33392fcd36022ae0d3de564074f` |
+| Android | 653 tests in 85 isolated classes with no failures, errors or skipped tests. Debug and signed release assembly passed. |
+| Lint | Zero errors and 39 existing warnings, unchanged from v1.1.32. Release vital lint passed. |
+| Companion | 16 script tests, 3 relay tests and 4 browser suites passed. The browser exercised acquisition, display recovery, kiosk and guest controls, and the 87-preset MilkDrop display. |
+| APK | Signature verified with the same certificate as 1.1.32 (97) and 1.1.33-preview (98). The app is non-debuggable. Package manifest and permission declarations match 1.1.32 apart from the two version fields. ZIP integrity, alignment and bundled display assets passed. |
+
+### Shuffle and ratings
+
+A generated library with 40,299 positions contained unrated songs, explicit
+zeroes, values on either side of the cutoff, recent plays and 318 missing
+stream references. The test kept the weighted mix preference at All rated
+and selected Shuffle library. It recreated the queue every 113 selections.
+Every run matched its expected filtered permutation exactly, with no repeats.
+
+| Minimum | Repeat filter | Unique picks / eligible | Picks at the minimum |
+| --- | --- | ---: | ---: |
+| 1.0 | One week | 29,136 / 29,136 | 2,913 |
+| Off | Off | 39,981 / 39,981 | 3,075 rated zero |
+| 10.0 | One week | 17,482 / 17,482 | 2,913 |
+
+A separate read-only Plex sample selected 100 distinct eligible songs
+across all ten equal ranges of the library and three queue instances.
+The shuffle report then read 41 metadata pages. Its counts agreed with
+an independent tally using the same projected metadata, default filters
+and empty device history. These checks neither opened audio streams nor
+changed server ratings.
+
+The rating tests preserve unrated songs and the exact cutoff. They cover
+upgrades with an old skip penalty, a single deduction for thumbs-down,
+a delayed vote after a manual replay, preset changes, sparse results,
+saved downloads, a change during refill and a prepared transition.
+[The phone screenshot](validation/automatic-mix-1.1.33/minimum-rating.png)
+comes from an Android UI test.
+
+### Car controls and device checks
+
+The 18 Android Auto browse and search tests exercise a connected Media3
+browser. They cover the expanded **For you** folder, the shared smart
+playlist examples, saved playlists and mix presets, guest privacy,
+duplicate queue rows, playback from another page and search.
+
+Use the [listening guide](SMART_PLAYBACK.md) for the remaining physical
+phone, car and TV checks. The simulated sessions do not establish real
+head-unit layout, uninterrupted audio or sound quality on a device.
+
 ## Smart playback preview · 2026-12-18
 
 The [GitHub prerelease](https://github.com/sneedster/harmonicast/releases/tag/v1.1.33-preview)
