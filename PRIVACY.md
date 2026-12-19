@@ -14,7 +14,7 @@ receive track metadata and artwork. Sign out to remove the personal source;
 clear storage or uninstall to remove all local app data. Plex-side data is managed
 separately.
 
-The smart playback preview can request gain, loudness measurements and sonic
+Harmonicast can request gain, loudness measurements and sonic
 matches from the selected Plex server. It calculates overlaps on the device.
 It does not send audio to a third-party analysis service. The shuffle report
 can read metadata for the entire selected library, which can use mobile data.
@@ -28,7 +28,8 @@ Saved Harmonicast smart playlists store names and rules privately on this
 device. Plex receives the filters when they run. Large pending selections
 store numeric Plex track IDs in the app’s private, non-backed-up files.
 Signing out clears saved rules and the active queue. Android Auto can display
-saved list names when browsing personal playlists. Editing a regular Plex
+saved list names when browsing personal playlists. **For you** also shows
+saved smart playlist and mix preset names. Editing a regular Plex
 playlist changes the server copy. Reordering an entry takes effect immediately.
 
 Listening stats use up to 500 finishes and skips on this device. The display
@@ -36,6 +37,11 @@ history excludes stream URLs, artwork URLs, credentials and participant IDs.
 Clearing it leaves recent-play timestamps used for repeat protection and any
 Plex-side history intact. A different account or sign-out clears those local
 timestamps. A library switch clears the display history.
+
+Starting with v1.1.33, skipping a track never writes a rating to Plex.
+Personal votes and optional completion boosts can still
+change your Plex ratings. The minimum rating for automatic selections is a
+local preference. Changing it leaves your Plex ratings untouched.
 
 Offline downloads and the rolling queue cache store complete audio, cover images and track
 metadata in private app storage, excluded from Android backup and device transfer.

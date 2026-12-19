@@ -1,18 +1,20 @@
 # Listening features
 
-## Android preview v1.1.33-preview
+## Smart playback and discovery in v1.1.33
 
 See [Smart playback](SMART_PLAYBACK.md) for transition settings, playlist and
 queue behavior, album and artist mixes, Sonic Radio, journey previews, advanced
 library filters, local listening history and the shuffle report. That guide
-also covers the phone, car and TV checks still needed before a stable release.
+also covers the new Android Auto **For you** menu, the minimum rating for
+automatic picks and the remaining phone, car and TV checks.
 
 ## Whole-library shuffle and queue controls in v1.1.32
 
 - **Shuffle library** draws a randomized order across the selected Plex library.
   It keeps your repeat window, skips unavailable tracks and preserves requests.
-  For every track to be eligible regardless of recent plays, set **Avoid recent
-  repeats** to **Off**. This also affects weighted automatic mixes.
+  To include recent plays, set **Avoid recent repeats** to **Off**. Starting
+  with v1.1.33, set **Minimum rating** to **Off** to include all ratings.
+  Both settings also affect weighted automatic mixes.
 - A fresh **Your automatic mix** action restores the weighted mix after any of
   the discovery modes. Starting shuffle leaves the saved rating balance intact.
 - **Downloads → Shuffle** plays saved downloads once in random order.

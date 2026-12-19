@@ -9,11 +9,12 @@ rooms and rate tracks on their own accounts. Server history updates and manual
 playlist edits are limited to owner sources. Android Auto controls this same
 local playback through Media3.
 
-### Smart playback preview
+### Smart playback
 
 The app queue is authoritative. Each occurrence has its own local identifier.
-A prediction checks the queue generation, exact head and repeat eligibility
-again at the playback boundary. An ordered join uses a private Media3 item.
+Before a prepared track starts, the service checks the queue generation,
+the first occurrence, the minimum rating and repeat eligibility again.
+An ordered join uses a private Media3 item.
 A measured overlap starts a separate player near the ending and transfers the
 session to that player without restarting the track. The session exposes
 the current song while the browser serves the request queue. A room receiver
@@ -26,6 +27,25 @@ counts preceding collection entries. Play next also records that the rest
 of the collection precedes existing requests. The next individual request
 restores request priority in the same write that updates the queue. Profile
 changes clear incompatible state and invalidate old work.
+
+### Automatic picks and personal votes
+
+The player records each selection’s origin. A generated playlist can keep its
+order in the same queue as requests while still respecting the minimum rating.
+Unrated tracks pass this check. An explicit zero is a rating. Changing the
+minimum during a shuffle refill discards the stale result and retries without
+advancing the saved shuffle order. A mix preset leaves the minimum unchanged.
+
+Ordinary skips update history and repeat protection locally. An explicit vote
+and an optional completion boost are separate operations. The app updates
+queued and downloaded copies after Plex accepts a rating. When a down-vote
+finishes, only a matching automatic track can trigger the skip.
+
+Android Auto uses stable playback actions for the two original mixes. It
+resolves saved smart playlists and presets by ID when playback starts.
+Changes to saved lists and presets invalidate the corresponding car folders.
+The car and phone use the same selection logic.
+
 See [Smart playback](SMART_PLAYBACK.md) for controls and failure behavior.
 
 ## Nearby rooms

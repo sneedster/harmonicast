@@ -5,6 +5,8 @@ Pixel checks passed and the owner authorized publication; see ANDROID_VALIDATION
 The owner subsequently requested no TV device testing, superseding the Shield
 acceptance steps below.
 
+**Historical plan.** Version 1.1.33 retires the skip penalty and adds a minimum rating for automatic picks. See the [current listening controls](../README.md#shuffle-library-and-automatic-mix) for details.
+
 ## Summary
 
 Replace the long Settings page with six focused categories, using a category hub

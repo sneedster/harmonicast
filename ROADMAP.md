@@ -19,6 +19,7 @@ playback sources and a general plugin installer remain outside scope.
 - Automatic Plex rating changes require explicit opt-in in Settings and default to disabled, including upgrades (owner decision, 2026-09-08).
 - Implemented in v1.1.8: stepped completion, skip, repeat-play and selection controls with current-behavior defaults, per-device persistence, and explicit rating consent. Pixel checks passed and publication was authorized.
 - Automatic mix replay protection defaults to one week, with configurable windows and durable local skip/play timestamps alongside Plex last-played dates.
+- Starting with v1.1.33, ordinary skips are neutral for ratings. Thumbs-down retains its deduction and automatic skip. A device-wide minimum for automatic selections defaults to 1.0 / 10 and always allows unrated songs through this filter.
 - Settings now includes a Music acquisition category alongside the existing adaptive categories; Rooms is a separate destination. See [implementation plan](docs/SETTINGS_REDESIGN_PLAN.md).
 - The opt-in decision and v1.1.6 release were synchronized to Project Memory on 2026-09-08.
 
@@ -66,17 +67,25 @@ for v1.1.21. Pixel UI and offline playback checks passed; physical TV, Android A
 and prolonged background scheduling still need device acceptance. See
 [behavior and validation](docs/LISTENING_FEATURES.md).
 
-## Smart playback preview
+## Smart playback — v1.1.33
 
-The development branch adds adaptive transitions, optional gain leveling,
+This release adds adaptive transitions, optional gain leveling,
 album and playlist playback from a selected row, request-safe retries and
 a visible shuffle report. It also adds multi-artist and multi-album mixes,
 sonic journeys, Sonic Radio, paged personal search, saved local smart playlists,
-manual Plex playlist editing and local listening trends. See
+manual Plex playlist editing and local listening trends. Android Auto’s
+**For you** includes discovery mixes, smart playlists and presets. See
 [Smart playback](docs/SMART_PLAYBACK.md) for scope and acceptance checks.
 Audible joins, screen-off battery use, phone interruptions, room transfer,
 physical car controls and edits against a disposable Plex playlist still
 require device or server testing.
+
+### Future DJ modes
+
+Evaluate beat alignment alongside loudness while preserving full tracks by
+default. Reserve deliberate cuts, such as starting after a long intro or
+mixing out after the final chorus, for an explicitly selected **DJ Set**.
+The current Smart mode leaves cue points and tempo alone.
 
 ## Ongoing quality
 

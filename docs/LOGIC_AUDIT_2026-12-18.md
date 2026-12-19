@@ -5,12 +5,32 @@ December 18, 2026 · Baseline Android v1.1.31 (96), GitHub main at `46fa93c`
 The audit used a debug build based on v1.1.31. The [v1.1.32 release notes](../RELEASES.md)
 cover the subsequent signed build for testing on a device.
 
+## Follow-up in v1.1.33
+
+The release separates ordinary navigation from rating a song. The previous
+build could send a second rating change for the skip triggered by a thumbs
+down. A controlled test went from 5.0 to 4.0 to 3.7. With v1.1.33 the same
+vote stops at 4.0 and the automatic track advances once. Pressing Next alone
+leaves the rating untouched, including when upgrading with a saved skip penalty.
+
+The new [minimum rating](SMART_PLAYBACK.md#skip-without-changing-a-rating)
+filters automatic selections before they start. Changing it while a refill
+was reading Plex could leave an empty queue. The fix retries that refill
+from the saved shuffle position. In a separate sparse test only the last
+two of 2,503 positions qualified. The shuffle and the report found both.
+
+The car’s **For you** folder used to contain just two actions. It now includes
+the three rediscovery mixes, the three smart playlist examples, personal
+smart playlists and a presets folder. Browse tests use the same Media3
+commands a head unit can send, including selections with only a media ID.
+See [Android validation](ANDROID_VALIDATION.md) for measured coverage and
+the device checks that remain.
+
 ## Follow-up in v1.1.33-preview
 
-The rest of this document records the original audit and v1.1.32 behavior.
-The [smart playback guide](SMART_PLAYBACK.md) describes the subsequent
-implementation in the prerelease. See [Android validation](ANDROID_VALIDATION.md)
-for the exact build, tests and remaining device checks.
+The following sections record the preview, the original audit and v1.1.32
+behavior. The [smart playback guide](SMART_PLAYBACK.md) describes current
+controls and listening behavior.
 
 - Relative transport commands now run in order. The service checks the identity
   of each queued occurrence again before a gapless transition or mix can take

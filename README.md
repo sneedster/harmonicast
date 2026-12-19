@@ -13,17 +13,21 @@ Shared-library users can host rooms, pair a playback device and rate tracks
 under their own account. Harmonicast only reports playback history to Plex for
 server owners. Automatic ratings require a separate opt-in.
 
-Starting in v1.1.32, choose **Shuffle library** on Home for a random pass through
-your selected Plex music library. **Your automatic mix** still favors rated music
-by default. See the [logic audit](docs/LOGIC_AUDIT_2026-12-18.md) for the comparison
-and remaining device checks.
+You can update from v1.1.32 or v1.1.33-preview in **Settings → About & updates → Check for updates**.
+Install [v1.1.33](https://github.com/sneedster/harmonicast/releases/tag/v1.1.33) over either version.
 
-The [smart playback preview](docs/SMART_PLAYBACK.md) adds adaptive transitions,
-ordered album playback, smart playlists, sonic journeys, listening history and
-an on-demand shuffle report. The guide includes a short phone and car test plan.
-[MilkDrop](docs/MILKDROP.md) adds 87 classic presets on Android TV and the
-paired browser display. [Download v1.1.33-preview](https://github.com/sneedster/harmonicast/releases/tag/v1.1.33-preview)
-to try these features. Android normally blocks installing v1.1.32 over the preview.
+## Start listening
+
+Choose **Shuffle library** for a random pass through your selected Plex library.
+**Your automatic mix** favors rated music by default. You can skip as often as
+you like without lowering ratings. In Android Auto, open [For you](#android-auto--for-you)
+for discovery mixes, smart playlists and presets.
+
+[Smart playback](docs/SMART_PLAYBACK.md) is on by default. It uses Plex loudness
+data to blend compatible tracks and keeps adjacent album tracks in order.
+The guide covers smart playlists, sonic journeys, listening history and the
+shuffle report. [MilkDrop](docs/MILKDROP.md) adds 87 classic visualizer presets
+on Android TV and the paired browser display.
 
 ## Features
 
@@ -95,9 +99,27 @@ browser, and enter the four-digit display code. QR scanning remains optional.
 
 Choose **Shuffle library** on Home, the shuffle icon in Your library, or **For you → Shuffle library** in Android Auto. This draws from the whole selected Plex music library. Every track position gets one turn in a randomized pass. Ratings, play counts and album preferences do not affect the order. Unavailable tracks, recent plays, the current song and queued tracks are skipped. Existing requests play first.
 
+Set **Settings → Automatic mix → Minimum rating** to Off or 0.5–10 in half-point steps. At the default of **1.0 / 10**, a rating of 0.9 is too low, 1.0 qualifies, and unrated songs pass the filter. Shuffle gives every eligible song the same chance. The shuffle report counts tracks below the minimum.
+
+The minimum applies to mixes, radio, detours, smart playlists, shuffles and the connecting songs on sonic journeys. It applies to upcoming picks even when they're already queued. A song you select directly, an album or regular playlist played in order, and the endpoints you choose for a journey stay available. Downloaded music uses the ratings saved on this device. Changing mix presets leaves the minimum in place.
+
 Choose **Your automatic mix** on Home to return to weighted picks. By default, eight slots in ten favor rated songs. **Settings → Automatic mix** controls that balance and how strongly to favor higher ratings. Equalizing the weights alone keeps the rated/unrated split. Choosing a different Home mix exits the previous discovery filter.
 
 For saved files only, use **Downloads → Shuffle**. It stops when those files run out.
+
+### Android Auto · For you
+
+**For you** includes the same discovery mixes and smart playlist starting points as the phone.
+
+| Choose | What happens |
+| --- | --- |
+| Shuffle library or Play automatic mix | Start a random pass or return to your weighted mix. |
+| Forgotten favorites, Underplayed tracks or Never played | Start that discovery mix and use it for the next refills. |
+| New and unplayed, Favorites I’ve missed or The ’90s | Open the smart playlist and choose **Play matches** or **Shuffle matches**. |
+| A smart playlist you saved | Run its latest filters. Your existing shortcut under **Plex playlists** also works. |
+| Mix presets | Apply a built-in or saved preset and start playback. Its mix settings stay in effect. Your minimum rating and automatic rating settings stay the same. |
+
+### Repeat protection
 
 **Avoid recent repeats** defaults to **1 week**. Available options are Off, 1 day,
 3 days, 1 week, 2 weeks, and 30 days.
@@ -112,12 +134,15 @@ For saved files only, use **Downloads → Shuffle**. It stops when those files r
 
 ### Automatic ratings
 
-**Automatic ratings** requires explicit opt-in before its completion, skip, and
-repeat-play controls can be adjusted.
+**Next** keeps your Plex rating intact.
+Skips still count toward listening history and repeat protection. **Thumbs down**
+lowers a personal rating by one point, down to zero, and skips an automatic
+pick. The skip itself costs no extra points. A first vote starts from 5.0.
 
-- Changes are saved to Plex and can replace existing ratings.
-- Turning the feature off does not undo past changes.
-- Defaults preserve the earlier tuning.
+**Settings → Automatic ratings** controls optional completion boosts and the
+influence of repeat plays. Your existing choice carries over. Turning boosts
+off leaves your explicit votes and minimum rating active. Changes made in Plex
+by earlier versions stay in place.
 
 ### Device preferences
 

@@ -1,6 +1,6 @@
-# Smart playback preview
+# Smart playback
 
-This guide covers [v1.1.33-preview](https://github.com/sneedster/harmonicast/releases/tag/v1.1.33-preview). The stable v1.1.32 APK has whole-library shuffle and the earlier queue repairs. The features below need the preview.
+[Harmonicast v1.1.33](https://github.com/sneedster/harmonicast/releases/tag/v1.1.33) includes these controls. To update from v1.1.32 or v1.1.33-preview, open **Settings → About & updates → Check for updates**.
 
 | [Playback settings](#choose-the-transition) | [Shuffle report](#see-what-shuffle-can-actually-reach) | [Connect to next song](#queue-and-discovery) |
 | --- | --- | --- |
@@ -29,12 +29,20 @@ Smart mode uses the recordings’ measured levels. It does not try to align beat
 
 The settings apply to local playback on the phone, tablet or TV, including Android Auto. Playback transferred to a room receiver uses the receiver’s own playback path. A saved download can play without a network connection. The app does not fetch new loudness data during explicit offline playback.
 
+## Skip without changing a rating
+
+Use **Next** to pass on a track. The skip still counts for history and repeat protection. A personal **thumbs down** lowers the rating by one point, stopping at zero, and moves past an automatic pick. The resulting skip costs no extra points. Switching off optional completion boosts leaves your votes in effect. Installing the update leaves existing Plex ratings alone.
+
+In **Settings → Automatic mix → Minimum rating**, choose Off or a value from 0.5 to 10 in half-point steps. [See the setting on the phone](validation/automatic-mix-1.1.33/minimum-rating.png). At the default of **1.0 / 10**, a rating of 0 or 0.9 excludes a song from automatic picks. Exactly 1.0 and unrated songs pass this filter. Choosing a preset leaves this minimum in place.
+
+The filter covers automatic mixes, radio, sonic detours, journey connections, smart playlists and shuffles. It also applies to upcoming automatic picks already in the queue. Direct requests, ordinary albums and playlists played in order, and selected journey endpoints stay available. Offline playback uses ratings saved on this device. A change on another device takes effect once Harmonicast sees the new rating.
+
 ## See what shuffle can actually reach
 
 Open **Queue → Shuffle report** or **Home → Listening stats → Shuffle**.
 
 - **Positions checked** counts every examined Plex position, including those queued ahead or excluded. It does not count completed songs. Shuffle remembers its place after a restart. Finishing a pass or changing the library size begins a new order. Plex edits during a pass can change which recording sits at a position. Different releases of the same recording can have separate Plex IDs.
-- **Check library** reads metadata for the entire selected section and leaves the shuffle order alone. It can use mobile data. The report separates the current song, queued tracks, recent local plays, recent Plex plays, repeated IDs and rows without a usable stream reference. This metadata check cannot verify whether the server can read each audio file.
+- **Check library** reads metadata for the entire selected section and leaves the shuffle order alone. It can use mobile data. The report separates the current song, queued tracks, songs below the minimum rating, recent local plays, recent Plex plays, repeated IDs and rows without a usable stream reference. This metadata check cannot verify whether the server can read each audio file.
 - **Last shuffle batch** is the smaller set the player actually examined for the last committed refill. If the quick picks all fail, libraries of up to 100,000 tracks can use larger metadata pages to keep looking in the same order. Larger libraries can continue in bounded batches on the next shuffle request.
 - **Settings → Automatic mix → Avoid recent repeats** defaults to one week. Off removes the recent-play filter. Current and queued tracks are still excluded. The rated-song balance only affects the weighted mix.
 
@@ -59,7 +67,11 @@ If the selected audio file fails to open or stops with an error, **Retry** reope
 
 **Library → Playlists** shows playlists from Plex. On an owned server, the **+** creates a regular playlist with a first song. **Edit playlist** can add a song, rename the list, move entries up or down, or remove one occurrence of a repeated song. Moves save immediately. Removal asks for confirmation and leaves the audio in the library. If someone else edits the list, refresh it before retrying. Plex-managed smart playlists, shared servers and guests have no editing controls here. Editing a Plex playlist does not rewrite an already queued snapshot.
 
-In **Android Auto**, browse albums or playlists and choose Play, Shuffle or a track to start from. Saved Harmonicast smart playlists appear under Playlists on the same device. The car’s queue uses separate handles for repeated entries. Next and Previous stay available when the next track loads. The car can request smaller pages inside a folder, including a **More tracks** folder.
+## Android Auto
+
+Open **For you** to start Shuffle library, Play automatic mix, Forgotten favorites, Underplayed tracks or Never played. Open **New and unplayed**, **Favorites I’ve missed**, **The ’90s** or one of your saved smart playlists and choose **Play matches** or **Shuffle matches**. Your saved lists also remain under Plex playlists. **Mix presets** starts playback using a built-in or saved preset. The chosen mix settings stay in effect after the drive.
+
+Browse albums or playlists and choose Play, Shuffle or a track to start from. The car’s queue uses separate handles for repeated entries. Next and Previous stay available when the next track loads. The car can request smaller pages inside a folder, including a **More tracks** folder.
 
 ## Listening history
 
@@ -76,4 +88,4 @@ On Android TV choose **Settings → Appearance → TV visualizer → MilkDrop**.
 - On shuffle, try **Sonic journey → Connect to next song**. Insert a path and check that the original destination appears just once, followed by the rest of the queue.
 - During a long playlist, cross the 40-track boundary. Interrupt connectivity, try a retry and restore it. Check downloaded playback separately. Only complete saved or cached files can play without connectivity.
 - Test edits on a disposable manual Plex playlist first. Verify the result from another Plex client. Automated edit tests use local fixtures and never modify the live library.
-- In a parked car, check controls, metadata, the Playlists and Queue pages, and resuming after disconnect. Test room transfer and take-back separately. Device behavior and audible results require these checks.
+- In a parked car, check **For you** for the three built-in smart playlists and any lists saved on this phone. Start a discovery mix, open a smart playlist, and try a preset. Check controls, metadata, the Playlists and Queue pages, and resuming after disconnect. Test room transfer and take-back separately. Device behavior and audible results require these checks.

@@ -1,13 +1,27 @@
 # Releases
 
+## v1.1.33 — smart playback, ratings and Android Auto
+
+[Download the signed release](https://github.com/sneedster/harmonicast/releases/tag/v1.1.33).
+Version code **99** updates both v1.1.32 and v1.1.33-preview in place.
+
+- Android Auto’s **For you** adds Forgotten favorites, Underplayed tracks and Never played. Open the phone’s three built-in smart playlists or one of your own to play or shuffle matches. **Mix presets** applies your chosen settings and starts listening.
+- **Settings → Automatic mix → Minimum rating** defaults to **1.0 / 10**. Pick Off or a half-point step up to 10. Songs at the minimum and unrated songs pass this filter. The shuffle report shows how many tracks fell below it.
+- The minimum covers automatic mixes, radio, smart playlists, shuffled collections and journey connections. Direct requests and ordinary albums and playlists in order still work. Upcoming automatic picks are checked again before playback.
+- **Next** no longer lowers a Plex rating. A personal thumbs-down still deducts one point and skips automatic picks. Existing completion boosts, listening history and repeat protection continue to work. The app ignores old skip-penalty settings and leaves past ratings alone.
+- [Smart transitions](docs/SMART_PLAYBACK.md) are on by default. Harmonicast uses Plex loudness measurements for overlaps of up to eight seconds by default. Adjacent album tracks play in order without a deliberate overlap. Volume leveling is optional and starts off.
+- Queue recovery preserves repeated requests and playlist positions, handles rapid transport commands and retries temporary connection failures. The shuffle report shows which parts of the library are eligible.
+- Explore artist and album mixes, Sonic Radio, sonic journeys, personal search with more results, saved smart playlists, editing for regular Plex playlists on owned servers and listening stats.
+- [MilkDrop](docs/MILKDROP.md) includes 87 presets for Android TV and the paired browser display. Turn it on from the TV’s Appearance settings or the display controls.
+
+See [Android validation](docs/ANDROID_VALIDATION.md) for the automated checks and remaining device tests.
+
 ## v1.1.33-preview — smart playback and MilkDrop
 
 The [Android prerelease](https://github.com/sneedster/harmonicast/releases/tag/v1.1.33-preview)
 uses version code **98**. Read the [smart playback guide](docs/SMART_PLAYBACK.md)
 before testing. Android normally blocks downgrading to stable v1.1.32 (97).
-Use code **99 or higher** for the next stable release so that devices running
-the preview can update in place. Its updater accepts a stable v1.1.33 or later
-with a higher code and the matching signing certificate.
+The preview can update directly to v1.1.33 (99).
 
 This build introduces adaptive transitions, ordered gapless albums, optional
 volume leveling, queue recovery, artist and album mixes, Sonic Radio, sonic

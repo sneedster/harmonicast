@@ -1,12 +1,12 @@
 # MilkDrop on Shield and the room display
 
-The preview includes 87 classic MilkDrop 1 presets. The renderer shuffles the set, plays each preset once per cycle and changes scenes about every 32 seconds of active animation. Changes blend over 2.5 seconds. Some patterns flash or move quickly. The visualizer starts off.
+Harmonicast v1.1.33 includes 87 classic MilkDrop 1 presets. The renderer shuffles the set, plays each preset once per cycle and changes scenes about every 32 seconds of active animation. Changes blend over 2.5 seconds. Some patterns flash or move quickly. The visualizer starts off.
 
 ![Paired room display with a MilkDrop preset and controls, using a fixture track](validation/smart-playback-2026-12-18/milkdrop-display.png)
 
 ## Shield and Android TV
 
-1. Install the preview on the TV. Open **Settings → Appearance → TV visualizer → MilkDrop**.
+1. Install Harmonicast v1.1.33 or later on the TV. Open **Settings → Appearance → TV visualizer → MilkDrop**.
 2. Start a song and open **Now Playing**. The controls stay over the animation.
 3. Choose **Full screen MilkDrop**. Press **Select** to change the preset or **Back** to return to the player. Track changes leave the visualizer running.
 4. To turn it off, select **Off** in Appearance. The original Plasma, Starfield and Wireframe choices are still there.
@@ -15,7 +15,7 @@ Android's disabled animation scale suppresses MilkDrop. A compatible Android Sys
 
 ## PC or other browser
 
-1. Use the preview on the device hosting the room. In **Rooms → Open room display**, use the displayed address and private display code on the same network.
+1. Use Harmonicast v1.1.33 or later on the device hosting the room. In **Rooms → Open room display**, use the displayed address and private display code on the same network.
 2. On the **Now playing** page choose **MilkDrop** next to Next. Use the existing **Full screen** button first to hide the browser chrome.
 3. Use **Next preset** or the right arrow to change visuals without skipping a song. Move the pointer or press a key to reveal the controls. **Close** or **Escape** returns to the room.
 4. A browser set to reduced motion shows a still frame. It can still select another preset. WebGL 2 is required. If it is unavailable, close the visualizer to keep using the rest of the display.
