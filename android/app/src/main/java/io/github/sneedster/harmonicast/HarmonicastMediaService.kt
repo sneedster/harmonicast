@@ -366,7 +366,7 @@ class HarmonicastMediaService : MediaLibraryService() {
                 advance("skip")
             }
         }
-    @OptIn(UnstableApi::class)
+
     // Invalidate only the affected folder. Refreshing on every queue event
     // interrupts scrolling on head units that reload their current screen.
     private val mixChanges = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -378,6 +378,7 @@ class HarmonicastMediaService : MediaLibraryService() {
         mediaLibrarySession?.notifyChildrenChanged(HOME_ID, forYouItems().size, null)
     }
 
+    @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         val prefs = getSharedPreferences("harmonicast", Context.MODE_PRIVATE)
