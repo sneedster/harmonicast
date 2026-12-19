@@ -108,7 +108,7 @@ private fun displayTime(at: Long): String = DateTimeFormatter.ofPattern("MMM d Â
                 vm.playQueued(song)
                 player()
             }
-            ListeningPage.SHUFFLE -> ShuffleDetails(library, result, vm.replayWindowDays)
+            ListeningPage.SHUFFLE -> ShuffleDetails(library, result, vm.replayWindowDays, vm.minimumRating)
         }
     }
 }
@@ -216,9 +216,9 @@ private fun displayTime(at: Long): String = DateTimeFormatter.ofPattern("MMM d Â
     }
 }
 
-@Composable private fun ShuffleDetails(library: MusicLibrary, snapshot: ListeningSnapshot, days: Int) {
+@Composable private fun ShuffleDetails(library: MusicLibrary, snapshot: ListeningSnapshot, days: Int, minimum: MinimumRating) {
     val scope = rememberCoroutineScope()
-    var report by remember(library, days) { mutableStateOf<ShuffleReport?>(null) }
+    var report by remember(library, days, minimum) { mutableStateOf<ShuffleReport?>(null) }
     var progress by remember { mutableStateOf("") }
     var running by remember { mutableStateOf<Job?>(null) }
     var failed by remember { mutableStateOf(false) }
@@ -250,7 +250,7 @@ private fun displayTime(at: Long): String = DateTimeFormatter.ofPattern("MMM d Â
         }
         item {
             Text("What can play?", style = MaterialTheme.typography.titleMedium)
-            SettingsDescription("Check your full library using the current queue and repeat window. This reads metadata from Plex and can use mobile data. Shuffle order stays intact.")
+            SettingsDescription("Check your full library using the current queue, minimum rating and repeat window. This reads metadata from Plex and can use mobile data. Shuffle order stays intact.")
             if (running == null) {
                 Button(onClick = ::scan, modifier = Modifier.fillMaxWidth().tvFocusFeedback()) {
                     Text(if (report == null) "Check library" else "Check again")
@@ -265,6 +265,7 @@ private fun displayTime(at: Long): String = DateTimeFormatter.ofPattern("MMM d Â
         report?.let { row -> item { ReportCard("Library at start of check", row) } }
         snapshot.batch?.let { row -> item { ReportCard("Last shuffle batch", row) } }
         item {
+            SettingsDescription("Minimum rating Â· ${minimum.label}. Unrated songs pass this filter.")
             SettingsDescription("The repeat window is ${if (days == 0) "off" else "$days day" + if (days == 1) "" else "s"}. Change it in Settings â†’ Automatic mix. Each position is counted once per check. Local history takes priority when Plex also reports a recent play.")
         }
     }
@@ -279,7 +280,9 @@ private fun displayTime(at: Long): String = DateTimeFormatter.ofPattern("MMM d Â
             Text("${formatCount(report.eligible)} eligible of ${formatCount(report.checked)}", color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.titleLarge)
             report.added?.let { Text("$it added to the queue") }
+            Text("Minimum rating Â· ${MinimumRating.LABELS[report.minimumStep]}", style = MaterialTheme.typography.bodySmall)
             val reasons = listOf("Already playing" to report.current, "Already queued" to report.queued,
+                "Below minimum rating" to report.belowMinimum,
                 "Recent on this device" to report.local, "Recent in Plex" to report.plex,
                 "Missing metadata or stream" to report.unavailable, "Repeated IDs" to report.duplicate)
             reasons.filter { it.second > 0 }.forEach { (label, count) ->

@@ -17,6 +17,17 @@ class QueueView internal constructor(
     fun indexOfRow(id: String): Int? = if (!id.startsWith(PREFIX)) null else
         tokens.indexOf(id.removePrefix(PREFIX)).takeIf { it >= 0 }
 
+    /** A rating edit changes metadata, never the identity or order of a row. */
+    internal fun withRating(id: String, rating: Double): String? {
+        if (songs.none { it.id == id && it.rating != rating }) return null
+        val rows = JSONArray()
+        songs.forEachIndexed { index, song ->
+            val updated = if (song.id == id) song.copy(rating = rating) else song
+            rows.put(encodeSong(updated).put(ROW, tokens[index]))
+        }
+        return rows.toString()
+    }
+
     /** Queue edits retain existing Song objects. A newly added occurrence,
      * even a copy with identical metadata, receives a different identifier. */
     internal fun encode(next: List<Song>): String {

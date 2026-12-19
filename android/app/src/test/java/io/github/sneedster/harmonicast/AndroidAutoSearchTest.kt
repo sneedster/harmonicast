@@ -26,11 +26,92 @@ import java.util.concurrent.TimeUnit
 class AndroidAutoSearchTest {
     @Test fun forYouOffersSeparateLibraryShuffleAndWeightedMix() = withBrowser { browser, _ ->
         val actions = await(browser.getChildren("harmonicast:home", 0, 20, null)).value!!
-        assertEquals(listOf("Shuffle library", "Play automatic mix"), actions.map { it.mediaMetadata.title.toString() })
-        assertTrue(actions.all { it.mediaMetadata.isPlayable == true })
+        assertEquals(listOf("Shuffle library", "Play automatic mix", "Forgotten favorites", "Underplayed tracks",
+            "Never played", "New and unplayed", "Favorites I’ve missed", "The ’90s"),
+            actions.map { it.mediaMetadata.title.toString() })
+        assertEquals(listOf("harmonicast:shuffle-library", "harmonicast:play-random"), actions.take(2).map { it.mediaId })
+        assertTrue(actions.take(5).all { it.mediaMetadata.isPlayable == true })
+        assertTrue(actions.drop(5).all { it.mediaMetadata.isBrowsable == true && it.mediaMetadata.isPlayable == false })
+        assertEquals(actions.size, actions.map { it.mediaId }.distinct().size)
+        for (action in actions) assertEquals(action.mediaId, await(browser.getItem(action.mediaId)).value?.mediaId)
         browser.setMediaItem(MediaItem.Builder().setMediaId(actions.first().mediaId).build())
         drainUntil { browser.currentMediaItem?.mediaId?.startsWith("plex:machine:") == true }
         assertTrue(browser.currentMediaItem!!.mediaMetadata.title.toString() in listOf("Alone With You", "Electric", "Fantasy"))
+    }
+
+    @Test fun forYouPlaysTheSelectedRediscoveryModeAndSmartRulesUsingOnlyCarIds() = withBrowser(mixCatalog = true) { browser, _ ->
+        val items = await(browser.getChildren("harmonicast:home", 0, 20, null)).value!!
+        fun play(item: MediaItem, expected: Int) {
+            browser.setMediaItem(MediaItem.Builder().setMediaId(item.mediaId).build())
+            drainUntil { browser.currentMediaItem?.mediaId == "plex:machine:$expected" }
+        }
+        listOf(31, 32, 33).forEachIndexed { index, key -> play(items[index + 2], key) }
+        listOf(41, 42, 43).forEachIndexed { index, key ->
+            val folder = items[index + 5]
+            val actions = await(browser.getChildren(folder.mediaId, 0, 20, null)).value!!
+            assertEquals(listOf("Play matches", "Shuffle matches"), actions.map { it.mediaMetadata.title.toString() })
+            assertTrue(actions.none { "userRating" in it.mediaId || "track." in it.mediaId })
+            play(actions[index % 2], key)
+        }
+    }
+
+    @Test fun carPresetsApplyTheCurrentSavedValuesAndAreHiddenFromGuests() = withBrowser(mixCatalog = true) { browser, _ ->
+        val context: Context = RuntimeEnvironment.getApplication()
+        val local = AppStorage(context.getSharedPreferences("harmonicast", Context.MODE_PRIVATE))
+        local.profile.savePersonalSource(PersonalPlexSource("fixture", "https://plex.invalid", "machine", "Server", "7", "Music"))
+        val presets = MixPresetStore(local.storage)
+        presets.discovery = MixDiscovery.UNDERPLAYED
+        ReplayWindow(local.storage).days = 14
+        MinimumRating(3).save(local.storage)
+        AutomaticPlexRatings(local.storage).enabled = true
+        val preset = presets.save("Night drive").single()
+        val home = await(browser.getChildren("harmonicast:home", 0, 20, null)).value!!
+        val folder = home.single { it.mediaMetadata.title == "Mix presets" }.mediaId
+        val choices = await(browser.getChildren(folder, 0, 20, null)).value!!
+        assertEquals(listOf("Familiar favorites", "Mostly undiscovered", "Deep cuts", "Night drive"),
+            choices.map { it.mediaMetadata.title.toString() })
+        val handle = choices.last().mediaId
+        assertFalse(handle.contains("Night drive"))
+        presets.discovery = MixDiscovery.FORGOTTEN
+        presets.save("Night drive")
+        presets.discovery = MixDiscovery.STANDARD
+        ReplayWindow(local.storage).days = 1
+        browser.setMediaItem(MediaItem.Builder().setMediaId(handle).build())
+        drainUntil { browser.currentMediaItem?.mediaId == "plex:machine:31" }
+        assertEquals(MixDiscovery.FORGOTTEN, presets.discovery)
+        assertEquals(14, ReplayWindow(local.storage).days)
+        assertEquals(MinimumRating(3), MinimumRating.read(local.storage))
+        assertTrue(AutomaticPlexRatings(local.storage).enabled)
+        try {
+            NearbyGuestParticipation.update(this, true)
+            assertNull(await(browser.getItem(handle)).value)
+            assertTrue(await(browser.getChildren(folder, 0, 20, null)).value!!.isEmpty())
+            assertTrue(await(browser.getChildren("harmonicast:home", 0, 20, null)).value!!.none { it.mediaId == folder })
+        } finally { NearbyGuestParticipation.update(this, false) }
+        assertEquals(handle, await(browser.getItem(handle)).value?.mediaId)
+        presets.remove(preset.id)
+        assertNull(await(browser.getItem(handle)).value)
+    }
+
+    /** One eligible row for each distinct server query and a low-rated decoy.
+     * Smart playlists read the selected IDs again via the normal metadata fixture. */
+    private fun mixRows(url: String): String {
+        val key = when {
+            "track.addedAt%3E%3E=" in url && "track.viewCount=0" in url -> 41
+            "track.userRating%3E=8" in url && "track.lastViewedAt%3C%3C=" in url -> 42
+            "album.year%3E%3E=1989" in url && "album.year%3C%3C=2000" in url -> 43
+            "userRating%3E=7" in url -> 31
+            "viewCount%3E%3E=0" in url -> 32
+            "viewCount=0" in url -> 33
+            else -> error("Unknown discovery query")
+        }
+        val plays = if (key == 32) 2 else 0
+        val last = if (key == 31) 1_500_000_000 else 0
+        val rows = listOf(1000, key).joinToString(",") {
+            val rating = if (it == 1000) 0.5 else 9.0
+            """{"type":"track","ratingKey":"$it","title":"Pick $it","userRating":$rating,"viewCount":$plays,"lastViewedAt":$last,"librarySectionID":"7","Media":[{"Part":[{"key":"/library/parts/$it/audio.flac"}]}]}"""
+        }
+        return """{"MediaContainer":{"totalSize":2,"Metadata":[$rows]}}"""
     }
 
     @Test fun controllersCanSeeAndControlPlaybackButCannotAlterThePrivateDecoderTimeline() = withBrowser { browser, _ ->
@@ -114,7 +195,9 @@ class AndroidAutoSearchTest {
             await(browser.getChildren(folder, index, size, null)).value!!.map { it.mediaMetadata.title.toString() }
         assertEquals(listOf("Request queue"), page("harmonicast:root", 1, 1))
         assertEquals(listOf("Play automatic mix"), page("harmonicast:home", 1, 1))
-        assertTrue(page("harmonicast:home", 2, 1).isEmpty())
+        assertEquals(listOf("Forgotten favorites"), page("harmonicast:home", 2, 1))
+        assertEquals(listOf("Favorites I’ve missed", "The ’90s"), page("harmonicast:home", 3, 2))
+        assertTrue(page("harmonicast:home", 8, 1).isEmpty())
         assertTrue(page("harmonicast:playlists", 1, 1).isEmpty())
         val playlist = await(browser.getChildren("harmonicast:playlists", 0, 1, null)).value!!.single()
         assertEquals(listOf("Track 1", "Track 2"), page(playlist.mediaId, 1, 2))
@@ -162,6 +245,18 @@ class AndroidAutoSearchTest {
         assertEquals(listOf("Cut 2", "Cut 3"), full.map { it.mediaMetadata.title.toString() })
     }
 
+    @Test fun carKeepsTheSmartPlaylistFilterAndAnExplicitChoiceAcrossPages() = withBrowser(smart = true) { browser, _ ->
+        val list = await(browser.getChildren("harmonicast:playlists", 0, Int.MAX_VALUE, null)).value!!.single()
+        val page = await(browser.getChildren(list.mediaId, 0, Int.MAX_VALUE, null)).value!!
+        browser.setMediaItem(MediaItem.Builder().setMediaId(page.first().mediaId).build())
+        drainUntil { browser.currentMediaItem?.mediaMetadata?.title == "Track 2" }
+        val lastPage = await(browser.getChildren(page.last().mediaId, 0, Int.MAX_VALUE, null)).value!!
+        browser.setMediaItem(MediaItem.Builder().setMediaId(lastPage.first().mediaId).build())
+        drainUntil { browser.currentMediaItem?.mediaMetadata?.title == "Track 101" }
+        val left = await(browser.getChildren("harmonicast:queue", 0, Int.MAX_VALUE, null)).value!!
+        assertTrue(left.isEmpty())
+    }
+
     @Test fun selectingASongFromALaterPlexPageStartsExactlyThere() = withBrowser { browser, _ ->
         val list = await(browser.getChildren("harmonicast:playlists", 0, Int.MAX_VALUE, null)).value!!.single()
         val next = await(browser.getChildren(list.mediaId, 0, Int.MAX_VALUE, null)).value!!.last()
@@ -183,6 +278,8 @@ class AndroidAutoSearchTest {
             val all = await(browser.getChildren("harmonicast:playlists", 0, 20, null)).value!!
             assertEquals(listOf("My picks", "Library"), all.map { it.mediaMetadata.title.toString() })
             val id = all.first().mediaId
+            val home = await(browser.getChildren("harmonicast:home", 0, 20, null)).value!!
+            assertEquals(id, home.single { it.mediaMetadata.title == "My picks" }.mediaId)
             val actions = await(browser.getChildren(id, 0, 20, null)).value!!
             assertEquals(listOf("Play matches", "Shuffle matches"), actions.map { it.mediaMetadata.title.toString() })
             assertEquals(actions.last().mediaId, await(browser.getChildren(id, 1, 1, null)).value!!.single().mediaId)
@@ -193,6 +290,8 @@ class AndroidAutoSearchTest {
             assertEquals(listOf("Track 2", "Track 3"), queue.map { it.mediaMetadata.title.toString() })
             NearbyGuestParticipation.update(this, true)
             assertNull(await(browser.getChildren(id, 0, 20, null)).value)
+            assertFalse(await(browser.getChildren("harmonicast:home", 0, 20, null)).value!!.any { it.mediaId == id })
+            assertNull(await(browser.getItem(id)).value)
             assertEquals(1, await(browser.getChildren("harmonicast:playlists", 0, 20, null)).value!!.size)
             NearbyGuestParticipation.update(this, false)
             lists.delete(entry.id)
@@ -242,7 +341,8 @@ class AndroidAutoSearchTest {
         assertEquals("plex:machine:1", browser.currentMediaItem!!.mediaId)
     }
 
-    private fun withBrowser(initial: List<Song> = emptyList(), block: (MediaBrowser, MutableList<Pair<String, Int>>) -> Unit) {
+    private fun withBrowser(initial: List<Song> = emptyList(), smart: Boolean = false, mixCatalog: Boolean = false,
+        block: (MediaBrowser, MutableList<Pair<String, Int>>) -> Unit) {
         val context: Context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("harmonicast", Context.MODE_PRIVATE).edit().clear().commit()
         val lifecycle = Robolectric.buildService(HarmonicastMediaService::class.java).create()
@@ -256,8 +356,9 @@ class AndroidAutoSearchTest {
         val http = object : PlexHttp {
             override suspend fun request(url: String, method: String, headers: Map<String, String>, form: Map<String, String>): String {
                 val uri = android.net.Uri.parse(url)
+                if (mixCatalog && uri.path == "/library/sections/7/all") return mixRows(url)
                 if (uri.path == "/playlists") return """{"MediaContainer":{"Metadata":[
-                    {"playlistType":"audio","ratingKey":"9","title":"Library","leafCount":98}]}}"""
+                    {"playlistType":"audio","ratingKey":"9","title":"Library","leafCount":98,"smart":$smart}]}}"""
                 if (uri.path == "/library/metadata/9000")
                     return """{"MediaContainer":{"Metadata":[{"type":"album","librarySectionID":"7","ratingKey":"9000"}]}}"""
                 if (uri.path == "/library/metadata/9000/children") {
@@ -275,7 +376,8 @@ class AndroidAutoSearchTest {
                         (offset + 1..minOf(102, offset + limit)).toList()
                     } else uri.lastPathSegment!!.split(",").map { it.toInt() }.reversed()
                     val tracks = ids.joinToString(",") {
-                        """{"type":"track","ratingKey":"$it","title":"Track $it","librarySectionID":"7","grandparentTitle":"Artist","Media":[{"Part":[{"key":"/library/parts/$it/audio.flac"}]}]}"""
+                        val rating = if (smart && it in setOf(1, 101, 102)) 0.2 else 1.0
+                        """{"type":"track","ratingKey":"$it","title":"Track $it","userRating":$rating,"librarySectionID":"7","grandparentTitle":"Artist","Media":[{"Part":[{"key":"/library/parts/$it/audio.flac"}]}]}"""
                     }
                     return """{"MediaContainer":{"totalSize":102,"offset":$offset,"Metadata":[$tracks]}}"""
                 }

@@ -42,6 +42,31 @@ class OfflineListeningTest {
         assertEquals(next.id, core.playback.snapshot().nowPlaying.song!!.id)
         assertNull(core.queue.dequeueWithAutomaticFallback().song)
     }
+    @Test fun aVoteUpdatesSavedRatingsAndOnlyShuffledDownloadsRespectTheMinimum() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = OfflineStore(context)
+        val api = AppStorage(context.getSharedPreferences("offline-rating", Context.MODE_PRIVATE), context)
+        api.profile.savePersonalSource(source)
+        val partial = store.partial(source, song.id).apply { writeBytes(ByteArray(4096) { 1 }) }
+        store.commit(source, song.copy(rating = 1.5), partial)
+        val http = object : PlexHttp {
+            override suspend fun request(url: String, method: String, headers: Map<String, String>, form: Map<String, String>): String {
+                if (method == "PUT") assertTrue(url.contains("rating=0.5"))
+                return """{"MediaContainer":{"Metadata":[{"type":"track","ratingKey":"1","librarySectionID":"7","title":"Song","userRating":1.5}]}}"""
+            }
+        }
+        val core = LocalHarmonicastCore(source, api.storage, LocalPlexClient(api.storage, http), offline = store)
+        core.playback.publish(song.copy(rating = 1.5), true, false)
+        core.guests.vote(false)
+        val saved = OfflineStore(context).songs(source).single()
+        assertEquals(0.5, saved.rating!!, 0.0)
+        assertNull(saved.streamUri)
+        val manual = saved.copy(isPlaylistTrack = true, origin = SongOrigin.DOWNLOADS)
+        core.queue.replace(listOf(manual), offline = true)
+        assertTrue(runCatching { core.queue.replace(listOf(manual.copy(origin = SongOrigin.DOWNLOAD_SHUFFLE)), offline = true) }.isFailure)
+        assertEquals(manual, core.queue.dequeue().song)
+    }
+
     @Test fun soundProfilesRoundTripBypassPreampAndAllBands() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val profiles = SoundProfileStore(context)

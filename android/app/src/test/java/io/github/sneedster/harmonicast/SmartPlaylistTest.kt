@@ -114,9 +114,10 @@ class SmartPlaylistTest {
         var deleted = setOf<Int>()
         var badOffset = false
         var rating = 8
+        var low = emptySet<Int>()
         private fun row(i: Int) = JSONObject().put("type", "track").put("title", "Song $i")
             .put("ratingKey", i.toString()).put("librarySectionID", if (i in foreign) "9" else "1")
-            .put("userRating", rating).put("Media", JSONArray().put(JSONObject().put("Part", JSONArray()
+            .put("userRating", if (i in low) 0.5 else rating).put("Media", JSONArray().put(JSONObject().put("Part", JSONArray()
                 .put(JSONObject().put("key", "/library/parts/$i.mp3")))))
         override suspend fun request(url: String, method: String, headers: Map<String, String>, form: Map<String, String>): String {
             assertEquals("GET", method)
@@ -168,6 +169,24 @@ class SmartPlaylistTest {
         assertEquals(listOf(LibraryTag("4","Soft")), core.library.smartTags(SmartTag.MOOD))
         server.badOffset = true
         assertTrue(runCatching { core.library.smartPage(rules, 60) }.isFailure)
+    }
+
+    @Test fun ratingFloorFiltersAcrossSmartPagesPreservingOnlyTheExactRequestedMatch() = runBlocking {
+        server.low = setOf(1, 2, 43)
+        assertEquals(80, core.queue.startSmart(SmartRules(), false))
+        assertFalse(server.calls.first().toHttpUrl().queryParameter("excludeFields").orEmpty().contains("userRating"))
+        assertEquals("Song 3", core.queue.songs().first().title)
+        assertEquals(81, core.queue.startSmart(SmartRules(), false, "plex:machine:1"))
+        assertEquals("Song 1", core.queue.dequeue().song!!.title)
+        server.low += 55 // Rated down between the initial scan and the next batch.
+        val restored = LocalHarmonicastCore(source, storage, client)
+        val actual = List(79) { restored.queue.dequeue().song?.title }
+        assertEquals((3..83).filterNot { it in server.low }.map { "Song $it" }, actual)
+        assertNull(restored.queue.dequeueWithAutomaticFallback().song)
+        server.low = (1..83).toSet()
+        assertEquals(0, restored.queue.startSmart(SmartRules(), true))
+        MinimumRating.OFF.save(storage)
+        assertEquals(83, restored.queue.startSmart(SmartRules(), true))
     }
 
     @Test fun startsAtTheSelectedMatchAcrossPagesAndRejectsDisappearingTracks() = runBlocking {

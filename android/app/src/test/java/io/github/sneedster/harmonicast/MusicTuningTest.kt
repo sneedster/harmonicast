@@ -17,8 +17,12 @@ class MusicTuningTest {
         val storage = Storage()
         storage.write(mapOf("local.automaticPlexRatings" to "true", "local.ratedTrackShare" to "3"))
         assertEquals(MusicTuning(), MusicTuningStore(storage).read())
-        MusicTuningStore(storage).write(MusicTuning(0, 4, 1, 3))
-        assertEquals(MusicTuning(0, 4, 1, 3), MusicTuningStore(storage).read())
+        storage.values[MusicTuningStore.KEY] = """{"completion":0,"skip":4,"repeat":1,"selection":3}"""
+        val saved = MusicTuning(completion = 0, repeat = 1, selection = 3)
+        assertEquals(saved, MusicTuningStore(storage).read())
+        MusicTuningStore(storage).write(saved)
+        assertFalse(storage.read(MusicTuningStore.KEY)!!.contains("skip"))
+        assertEquals(saved, MusicTuningStore(storage).read())
         assertTrue(AutomaticPlexRatings(storage).enabled)
         assertEquals("3", storage.read("local.ratedTrackShare"))
     }
@@ -36,38 +40,26 @@ class MusicTuningTest {
         assertEquals(MusicTuning(selection = 0), store.read())
     }
 
-    @Test fun defaultsReproducePreviousFormulaAcrossRatingsAndEvents() {
+    @Test fun defaultCompletionBoostPreservesPreviousFormula() {
         for (rating in listOf(null, 0.0, 1.2, 5.0, 9.9, 10.0)) {
             for (plays in listOf(-1, 0, 1, 10, 100, Int.MAX_VALUE)) {
-                for (progress in listOf(-0.1, 0.0, .25, .75, .95, 1.0, 1.1)) {
-                    val points = (((rating ?: 5.0) * 10).toInt()).coerceIn(0, 100)
-                    val completion = (0.5 * (1 + ln(plays.coerceAtLeast(0) + 1.0))).roundToInt()
-                    val skip = -(3 * (1 - progress.coerceIn(0.0, 1.0))).roundToInt()
-                    assertEquals((points + completion).coerceIn(0, 100) / 10.0, adjustPersonalRating(rating, "complete", progress, plays), 0.0)
-                    assertEquals((points + skip).coerceIn(0, 100) / 10.0, adjustPersonalRating(rating, "skip", progress, plays), 0.0)
-                }
+                val points = ((rating ?: 5.0) * 10).toInt()
+                val completion = (0.5 * (1 + ln(plays.coerceAtLeast(0) + 1.0))).roundToInt()
+                assertEquals((points + completion).coerceIn(0, 100) / 10.0,
+                    MusicTuning().ratingAfterCompletion(rating, plays), 0.0)
             }
         }
     }
 
-    @Test fun zeroSettingsDisableEffectsAndUnknownEventsDoNotPenalize() {
-        assertEquals(5.0, adjustPersonalRating(null, "complete", 1.0, 100, MusicTuning(completion = 0)), 0.0)
-        assertEquals(5.0, adjustPersonalRating(null, "skip", 0.0, 100, MusicTuning(skip = 0)), 0.0)
-        assertEquals(5.1, adjustPersonalRating(5.0, "complete", 1.0, 100, MusicTuning(repeat = 0)), 0.0)
-        assertEquals(5.0, adjustPersonalRating(5.0, "pause", 0.0, 0), 0.0)
-    }
-
     @Test fun strengthsAreMonotonicBoundedAndIndependent() {
-        val completions = (0..4).map { adjustPersonalRating(5.0, "complete", 1.0, 10, MusicTuning(completion = it)) }
-        val skips = (0..4).map { adjustPersonalRating(5.0, "skip", .25, 10, MusicTuning(skip = it)) }
-        val repeats = (0..4).map { adjustPersonalRating(5.0, "complete", 1.0, 100, MusicTuning(repeat = it)) }
+        assertEquals(5.05, MusicTuning(completion = 0).ratingAfterCompletion(5.05, 100), 0.0)
+        assertEquals(5.1, MusicTuning(repeat = 0).ratingAfterCompletion(5.0, 100), 0.0)
+        val completions = (0..4).map { MusicTuning(completion = it).ratingAfterCompletion(5.0, 10) }
+        val repeats = (0..4).map { MusicTuning(repeat = it).ratingAfterCompletion(5.0, 100) }
         assertEquals(completions.sorted(), completions)
-        assertEquals(skips.sortedDescending(), skips)
         assertEquals(repeats.sorted(), repeats)
         for (step in 0..4) {
-            assertEquals(4.7, adjustPersonalRating(5.0, "skip", 0.0, 0, MusicTuning(completion = step, repeat = step, selection = step)), 0.0)
-            assertEquals(10.0, adjustPersonalRating(10.0, "complete", 1.0, Int.MAX_VALUE, MusicTuning(completion = step)), 0.0)
-            assertEquals(0.0, adjustPersonalRating(0.0, "skip", 0.0, 0, MusicTuning(skip = step)), 0.0)
+            assertEquals(10.0, MusicTuning(completion = step).ratingAfterCompletion(10.0, Int.MAX_VALUE), 0.0)
         }
     }
 
@@ -88,6 +80,6 @@ class MusicTuningTest {
     }
 
     @Test fun resettingRatingsPreservesSelectionPreference() {
-        assertEquals(MusicTuning(selection = 4), MusicTuning(0, 0, 0, 4).resetRatings())
+        assertEquals(MusicTuning(selection = 4), MusicTuning(completion = 0, repeat = 0, selection = 4).resetRatings())
     }
 }

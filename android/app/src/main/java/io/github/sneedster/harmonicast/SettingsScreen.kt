@@ -308,6 +308,10 @@ private val selectionLabels = listOf("Equal chance", "Mild", "Normal", "Strong",
 
 @Composable private fun MixSettings(vm: HarmonicastViewModel) {
     val tuning = vm.musicTuning
+    SteppedSetting("Minimum rating", "Skip songs rated below this level in automatic mixes, radio, smart playlists and shuffles. Unrated songs and direct requests are always allowed.",
+        vm.minimumRating.step, MinimumRating.LABELS, vm.isPersonalMode && vm.isHost, vm::saveMinimumRating)
+    SettingsDescription("The default is 1.0 / 10. Changes apply to upcoming picks, including songs already queued. Off allows every rating.")
+    HorizontalDivider()
     SteppedSetting("Avoid recent repeats", "Keep songs out of the automatic mix after they were played or skipped. Uses Plex last-played dates plus listening on this device.",
         ReplayWindow.DAY_OPTIONS.indexOf(vm.replayWindowDays), ReplayWindow.LABELS, vm.isPersonalMode && vm.isHost) { vm.saveReplayWindow(ReplayWindow.DAY_OPTIONS[it]) }
     SettingsDescription("Default: 1 week. Applies to automatic songs already queued as they come up. Explicit requests, Artist Radio, and Previous still work. Skips in other apps are only known when Plex records them.")
@@ -317,8 +321,8 @@ private val selectionLabels = listOf("Equal chance", "Mild", "Normal", "Strong",
         vm.ratedTrackShare, (0..10).map { when (it) { 0 -> "All unrated"; 10 -> "All rated"; else -> "$it rated · ${10-it} unrated" } }, vm.isHost && !vm.settingsSaving) { vm.saveRatedTrackShare(it, announce = false) }
     HorizontalDivider()
     SteppedSetting("Prefer higher ratings", "Choose how strongly higher ratings are favored within each candidate pool. Equal chance gives every candidate the same weight.", tuning.selection, selectionLabels, vm.isHost && vm.isPersonalMode) { vm.saveMusicTuning(tuning.copy(selection = it)) }
-    SettingsDescription("Changes apply to the next automatic batch. Tracks already queued stay in place. Artist Radio and manual requests use their existing order.")
-    SettingsDescription("Rated candidates above 1 remain eligible. This preference is separate from the rated/unrated balance and works even when automatic Plex ratings are off.")
+    SettingsDescription("Weighting and rated-track share apply to the next automatic batch. They leave the existing queue, radio and requests in their original order.")
+    SettingsDescription("The minimum rating and mix preferences apply even when automatic rating changes are off.")
     val ratio = selectionWeight(8.0, tuning) / selectionWeight(4.0, tuning)
     SettingsDescription("Example: a track rated 8 has ${decimal(ratio)}× the selection weight of a track rated 4 in the same pool. These are relative weights, not guaranteed library-wide probabilities.")
     OutlinedButton(onClick = { vm.saveMusicTuning(tuning.copy(selection = 2)) }, enabled = vm.isHost && vm.isPersonalMode && tuning.selection != 2, modifier = Modifier.tvFocusFeedback()) { Text("Restore selection preference") }
@@ -330,24 +334,23 @@ private val selectionLabels = listOf("Equal chance", "Mild", "Normal", "Strong",
 @Composable private fun RatingSettings(vm: HarmonicastViewModel) {
     val tuning = vm.musicTuning
     val enabled = vm.isPersonalMode && vm.canRateTracks && vm.automaticPlexRatings && vm.isHost
-    SettingsToggle("Enable automatic rating changes", "Let completions and skips adjust your Plex song ratings from listening on this device. Off by default.", vm.automaticPlexRatings, vm.isPersonalMode && vm.canRateTracks, vm::saveAutomaticPlexRatings)
-    SettingsDescription("These changes are saved to Plex, can replace ratings you set yourself, and are visible in other apps using the same account. Turning this off stops future automatic changes; it does not restore earlier ratings.")
-    SettingsDescription("Explicit thumbs-up/down votes still change your Plex ratings when automatic changes are off.")
+    SettingsToggle("Enable automatic rating changes", "Let finished songs earn a higher Plex rating on this device. Off by default.", vm.automaticPlexRatings, vm.isPersonalMode && vm.canRateTracks, vm::saveAutomaticPlexRatings)
+    SettingsDescription("Next leaves your rating unchanged. Thumbs down lowers it by one point and skips automatic picks. You can still vote when automatic ratings are off.")
+    SettingsDescription("Changes are saved to Plex and may replace ratings you set yourself. Turning this off stops future boosts. Previous ratings are not restored.")
     if (!vm.canRateTracks) SettingsDescription("Connect your personal Plex library to enable automatic ratings.")
     else if (!vm.automaticPlexRatings) SettingsDescription("Enable automatic rating changes to adjust the controls below. Your saved tuning is retained while off.")
     HorizontalDivider()
     SteppedSetting("Completion boost", "How much finishing a song raises its rating.", tuning.completion, strengthLabels, enabled) { vm.saveMusicTuning(tuning.copy(completion = it)) }
-    SteppedSetting("Skip penalty", "How much skipping lowers a rating. Later skips receive smaller penalties.", tuning.skip, strengthLabels, enabled) { vm.saveMusicTuning(tuning.copy(skip = it)) }
     SteppedSetting("Repeat-play influence", "How Plex's recorded play count increases the completion boost. This uses Plex play count, not just plays on this device.", tuning.repeat, strengthLabels, enabled && tuning.completion != 0) { vm.saveMusicTuning(tuning.copy(repeat = it)) }
     if (tuning.completion == 0) SettingsDescription("Repeat-play influence is inactive while completion boost is Off.")
     var examples by rememberSaveable { mutableStateOf(false) }
     TextButton(onClick = { examples = !examples }, modifier = Modifier.tvFocusFeedback()) { Text(if (examples) "Hide examples" else "Examples") }
     if (examples) {
         SettingsDescription("Starting from 5.0 / 10:")
-        listOf("Finish · 0 Plex plays" to adjustPersonalRating(5.0, "complete", 1.0, 0, tuning),
-            "Finish · 10 Plex plays" to adjustPersonalRating(5.0, "complete", 1.0, 10, tuning),
-            "Skip at 25%" to adjustPersonalRating(5.0, "skip", .25, 0, tuning),
-            "Skip at 75%" to adjustPersonalRating(5.0, "skip", .75, 0, tuning)).forEach { (label, rating) -> Text("$label → ${decimal(rating)} / 10") }
+        listOf("Finish · 0 Plex plays" to tuning.ratingAfterCompletion(5.0, 0),
+            "Finish · 10 Plex plays" to tuning.ratingAfterCompletion(5.0, 10),
+            "Next" to 5.0,
+            "Thumbs down" to ratingAfterVote(5.0, up = false)).forEach { (label, rating) -> Text("$label → ${decimal(rating)} / 10") }
         SettingsDescription("Examples do not change Plex. Adjustments round to tenths and can produce no change. Unrated songs start from 5.0 when first adjusted; ratings stay between 0 and 10.")
     }
     OutlinedButton(onClick = { vm.saveMusicTuning(tuning.resetRatings()) }, enabled = enabled && !tuning.defaultRatings, modifier = Modifier.tvFocusFeedback()) { Text("Restore rating defaults") }

@@ -14,7 +14,7 @@ internal data class SelectionReason(val name: String, val detail: String)
 /** A mode captured at selection time is more reliable than the current settings. */
 internal fun Song.selectionReason(): SelectionReason = when (origin) {
     SongOrigin.SHUFFLE -> SelectionReason("Shuffle library",
-        "Drawn from the full library in random order. Ratings and album preferences don’t affect the draw. The current song, queued music and recent plays are checked separately.")
+        "Drawn from the full library in random order. Every eligible track has the same chance. Your minimum rating and repeat window still apply.")
     SongOrigin.STANDARD -> SelectionReason("Your automatic mix",
         "This mix balances rated and unrated songs using your preferences. It favors higher ratings and spreads songs from the same album when possible.")
     SongOrigin.FORGOTTEN -> SelectionReason("Forgotten favorites",
@@ -25,7 +25,7 @@ internal fun Song.selectionReason(): SelectionReason = when (origin) {
         "Plex had no recorded plays for this track when the mix was built.")
     SongOrigin.ARTIST_MIX -> SelectionReason("Artist mix",
         "From one of your selected artists. The mix takes turns across their available catalogs without repeating track IDs.")
-    SongOrigin.JOURNEY -> SelectionReason("Sonic journey",
+    SongOrigin.JOURNEY_ENDPOINT, SongOrigin.JOURNEY -> SelectionReason("Sonic journey",
         "Part of the path between two selected songs. Plex uses its audio analysis to choose the steps.")
     SongOrigin.SONIC_RADIO -> SelectionReason("Sonic Radio",
         "Plex found a sonic match for the station’s starting track. This station can cross artist boundaries.")
@@ -35,6 +35,8 @@ internal fun Song.selectionReason(): SelectionReason = when (origin) {
         "Matched your filters when you started the list. That order stays fixed until you start a new selection.")
     SongOrigin.ALBUM_MIX -> SelectionReason("Album mix",
         "Drawn from one of your selected albums. Each album gets a turn before the next round.")
+    SongOrigin.PLAYLIST_SHUFFLE -> SelectionReason("Shuffled playlist", "Drawn from the playlist you chose to shuffle.")
+    SongOrigin.DOWNLOAD_SHUFFLE -> SelectionReason("Shuffled downloads", "Drawn from the songs saved on this device.")
     SongOrigin.DOWNLOADS -> SelectionReason("Downloads", "Part of the offline selection on this device.")
     SongOrigin.ALBUM_SHUFFLE -> SelectionReason("Shuffled album", "Drawn from the album you chose to shuffle.")
     null -> when {

@@ -3,10 +3,10 @@ package io.github.sneedster.harmonicast
 import kotlin.random.Random
 
 /** Captured at selection time so a later change of mix cannot rewrite the explanation. */
-enum class SongOrigin {
+enum class SongOrigin(internal val generated: Boolean = true) {
     SHUFFLE, STANDARD, FORGOTTEN, UNDERPLAYED, UNPLAYED,
     ARTIST_MIX, JOURNEY, SONIC_RADIO, DETOUR, SMART_PLAYLIST,
-    ALBUM_MIX, ALBUM_SHUFFLE, DOWNLOADS,
+    ALBUM_MIX, ALBUM_SHUFFLE, DOWNLOADS(false), DOWNLOAD_SHUFFLE, PLAYLIST_SHUFFLE, JOURNEY_ENDPOINT(false),
 }
 
 data class ArtistMix(val tracks: List<Song>, val unavailable: List<String> = emptyList())

@@ -146,14 +146,13 @@ class HarmonicastMediaService : MediaLibraryService() {
 
     companion object {
         private const val ROOT_ID = "harmonicast:root"
-        private const val SHUFFLE_LIBRARY_ID = "harmonicast:shuffle-library"
         const val EXTRA_QUEUE_INDEX = "queueIndex"
         internal const val RETRY_QUEUE_ACTION = "io.github.sneedster.harmonicast.RETRY_QUEUE"
         const val EXTRA_MIX_MODE = "mixMode"
-        private const val PLAY_RANDOM_ID = "harmonicast:play-random"
         private const val QUEUE_ID = "harmonicast:queue"
         private const val QUEUE_PAGE_PREFIX = "harmonicast:queue-page:"
         private const val HOME_ID = "harmonicast:home"
+        private const val PRESETS_ID = "harmonicast:presets"
         private const val PLAYLISTS_ID = "harmonicast:playlists"
         private const val PLAYLIST_ID_PREFIX = "harmonicast:playlist:"
         private const val PLAYLIST_PAGE_PREFIX = "harmonicast:playlist-page:"
@@ -368,9 +367,22 @@ class HarmonicastMediaService : MediaLibraryService() {
             }
         }
     @OptIn(UnstableApi::class)
+    // Invalidate only the affected folder. Refreshing on every queue event
+    // interrupts scrolling on head units that reload their current screen.
+    private val mixChanges = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == SmartPlaylistStore.KEY) refreshForYou()
+        if (key == MixPresetStore.KEY) mediaLibrarySession?.notifyChildrenChanged(PRESETS_ID, autoPresets().size, null)
+    }
+
+    private fun refreshForYou() {
+        mediaLibrarySession?.notifyChildrenChanged(HOME_ID, forYouItems().size, null)
+    }
+
     override fun onCreate() {
         super.onCreate()
-        api = AppStorage(getSharedPreferences("harmonicast", Context.MODE_PRIVATE), this)
+        val prefs = getSharedPreferences("harmonicast", Context.MODE_PRIVATE)
+        api = AppStorage(prefs, this)
+        prefs.registerOnSharedPreferenceChangeListener(mixChanges)
         core = harmonicastCore(api)
         AcquisitionRuntime.get(this).start()
 
@@ -495,7 +507,7 @@ class HarmonicastMediaService : MediaLibraryService() {
                     val items = listOf(
                         MediaItem.Builder().setMediaId(HOME_ID).setMediaMetadata(
                             MediaMetadata.Builder().setTitle("For you").setDisplayTitle("For you")
-                                .setSubtitle("Shuffle library and automatic mix").setIsPlayable(false).setIsBrowsable(true)
+                                .setSubtitle("Library shuffle, mixes and smart playlists").setIsPlayable(false).setIsBrowsable(true)
                                 .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).build()
                         ).build(),
                         MediaItem.Builder().setMediaId(QUEUE_ID).setMediaMetadata(
@@ -517,9 +529,10 @@ class HarmonicastMediaService : MediaLibraryService() {
                     return Futures.immediateFuture(browsePage(items + libraryRoot))
                 }
                 if (parentId == HOME_ID) {
-                    val actions = listOf(playlistActionItem(SHUFFLE_LIBRARY_ID, MixDiscovery.SHUFFLE.title),
-                        playlistActionItem(PLAY_RANDOM_ID, "Play automatic mix"))
-                    return Futures.immediateFuture(browsePage(actions))
+                    return Futures.immediateFuture(browsePage(forYouItems()))
+                }
+                if (parentId == PRESETS_ID) {
+                    return Futures.immediateFuture(browsePage(autoPresets().map(::mixActionItem)))
                 }
                 if (AutoLibraryBrowser.handles(parentId)) {
                     return scope.future {
@@ -570,7 +583,7 @@ class HarmonicastMediaService : MediaLibraryService() {
                     }
                 }
                 if (parentId.startsWith(SAVED_LIST_PREFIX)) {
-                    val list = savedSmartLists().firstOrNull { it.id == parentId.removePrefix(SAVED_LIST_PREFIX) }
+                    val list = autoSmartLists().firstOrNull { it.id == parentId.removePrefix(SAVED_LIST_PREFIX) }
                         ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
                     val actions = collectionActions(AutoCollection.SMART, list.id)
                     return Futures.immediateFuture(browsePage(actions))
@@ -590,7 +603,8 @@ class HarmonicastMediaService : MediaLibraryService() {
                         val items = saved.map { playlist ->
                             playlistFolder(SAVED_LIST_PREFIX + playlist.id, playlist.name, "Harmonicast smart playlist")
                         } + remote.orEmpty().map { playlist ->
-                            playlistFolder(PLAYLIST_ID_PREFIX + encode(playlist.id), playlist.title,
+                            val prefix = if (playlist.smart) "smart:" else ""
+                            playlistFolder(PLAYLIST_ID_PREFIX + prefix + encode(playlist.id), playlist.title,
                                 if (playlist.trackCount > 0) "${playlist.trackCount} tracks" else "Playlist")
                         }
                         browsePage(items)
@@ -603,19 +617,21 @@ class HarmonicastMediaService : MediaLibraryService() {
                             val later = parentId.startsWith(PLAYLIST_PAGE_PREFIX)
                             val raw = parentId.removePrefix(if (later) PLAYLIST_PAGE_PREFIX else PLAYLIST_ID_PREFIX)
                             val offset = if (later) raw.substringBefore(':').toInt().also { require(it > 0) } else 0
-                            val playlistId = java.net.URLDecoder.decode(if (later) raw.substringAfter(':') else raw, "UTF-8")
+                            val handle = if (later) raw.substringAfter(':') else raw
+                            val kind = if (handle.startsWith("smart:")) AutoCollection.PLEX_SMART else AutoCollection.PLAYLIST
+                            val playlistId = java.net.URLDecoder.decode(handle.removePrefix("smart:"), "UTF-8")
                             val result = active.library.playlistPage(playlistId, offset)
                             check(active === core) { "Plex library changed" }
                             val items = buildList {
-                                if (!later) addAll(collectionActions(AutoCollection.PLAYLIST, playlistId))
+                                if (!later) addAll(collectionActions(kind, playlistId))
                                 result.tracks.forEachIndexed { index, song ->
                                     val start = PlaylistStart(result.positions[index], song.id, result.occurrences.getOrNull(index)?.itemId)
-                                    val id = AutoCollection.PLAYLIST.from(playlistId, start)
+                                    val id = kind.from(playlistId, start)
                                     add(createMediaItem(song).buildUpon().setMediaId(SessionMediaItems.id(id)).build())
                                 }
                                 result.nextOffset?.let { next ->
                                     require(next > offset)
-                                    val id = PLAYLIST_PAGE_PREFIX + next + ":" + encode(playlistId)
+                                    val id = PLAYLIST_PAGE_PREFIX + next + ":" + handle
                                     add(MediaItem.Builder().setMediaId(SessionMediaItems.id(id)).setMediaMetadata(
                                         MediaMetadata.Builder().setTitle("More tracks").setIsBrowsable(true).setIsPlayable(false)
                                             .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).build()
@@ -638,6 +654,16 @@ class HarmonicastMediaService : MediaLibraryService() {
                 browser: MediaSession.ControllerInfo,
                 mediaId: String
             ): ListenableFuture<LibraryResult<MediaItem>> {
+                if (AutoMix.handles(mediaId)) {
+                    val choice = autoMix(mediaId)
+                        ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+                    return Futures.immediateFuture(LibraryResult.ofItem(mixActionItem(choice), null))
+                }
+                if (mediaId == PRESETS_ID || mediaId.startsWith(SAVED_LIST_PREFIX)) {
+                    val choice = forYouItems().firstOrNull { it.mediaId == mediaId }
+                        ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+                    return Futures.immediateFuture(LibraryResult.ofItem(choice, null))
+                }
                 if (mediaId == ROOT_ID) {
                     return Futures.immediateFuture(LibraryResult.ofItem(
                         MediaItem.Builder()
@@ -744,18 +770,20 @@ class HarmonicastMediaService : MediaLibraryService() {
                     currentIsAuto.set(false)
                     MediaSession.MediaItemsWithStartPosition(listOf(item), 0, 0)
                 }
-                if (actionId == PLAY_RANDOM_ID || actionId == SHUFFLE_LIBRARY_ID) {
+                if (AutoMix.handles(actionId)) {
                     return scope.future {
+                        val mix = requireNotNull(autoMix(actionId)) { "Mix no longer available" }
+                        mix.preset?.let { MixPresetStore(api.storage).apply(it) }
                         playbackHistory.discardForward()
                         player.currentMediaItem?.let { RecentTrackPlays(api.storage).record(it.mediaId, System.currentTimeMillis()) }
-                        val item = dequeueRandomItem(if (actionId == SHUFFLE_LIBRARY_ID) MixDiscovery.SHUFFLE else MixDiscovery.STANDARD)
+                        val item = dequeueRandomItem(mix.mode)
                         MediaSession.MediaItemsWithStartPosition(item?.let(::listOf) ?: emptyList(), 0, 0)
                     }
                 }
                 if (AutoCollection.handles(actionId)) {
                     return scope.future {
                         val active = core
-                        val size = AutoCollection.parse(actionId).enqueue(active, ::savedSmartLists) { active === core }
+                        val size = AutoCollection.parse(actionId).enqueue(active, ::autoSmartLists) { active === core }
                         check(active === core && size > 0) { "No playable tracks in this selection" }
                         val (item, isAuto) = requireNotNull(nextPlayable(active)) { "No playable tracks in this selection" }
                         check(active === core)
@@ -1250,6 +1278,7 @@ class HarmonicastMediaService : MediaLibraryService() {
         previousMediaItem = null
         connectWebSocket()
         refreshAndroidAutoQueue(refreshBrowser = true)
+        refreshForYou()
         Log.d("HarmonicastMedia", "Playback profile reloaded: ${api.profile.mode}")
         restorePersonalPlaybackIfIdle()
     }
@@ -1428,6 +1457,29 @@ class HarmonicastMediaService : MediaLibraryService() {
             .build(),
     )
 
+    private fun autoPresets(): List<AutoMix> {
+        if (NearbyGuestParticipation.active || !api.profile.homeReady) return emptyList()
+        return (builtInMixPresets + MixPresetStore(api.storage).read()).map { AutoMix(it.discovery, it) }
+    }
+
+    private fun autoMix(id: String): AutoMix? =
+        AutoMix.builtIn.firstOrNull { it.id == id } ?: autoPresets().firstOrNull { it.id == id }
+
+    private fun mixActionItem(mix: AutoMix) =
+        playlistActionItem(mix.id, mix.title, if (mix.preset == null) null else "Apply and play · ${mix.mode.title}")
+
+    private fun autoSmartLists(): List<SavedPlaylist> =
+        if (NearbyGuestParticipation.active) emptyList() else smartPlaylistStarters + savedSmartLists()
+
+    private fun forYouItems(): List<MediaItem> = buildList {
+        addAll(AutoMix.builtIn.map(::mixActionItem))
+        for (list in autoSmartLists()) {
+            add(playlistFolder(SAVED_LIST_PREFIX + list.id, list.name, "Harmonicast smart playlist"))
+        }
+        if (api.profile.homeReady && !NearbyGuestParticipation.active)
+            add(playlistFolder(PRESETS_ID, "Mix presets", "Apply preset settings and start listening"))
+    }
+
     private fun savedSmartLists(): List<SavedPlaylist> = api.profile.personalSource
         ?.takeUnless { NearbyGuestParticipation.active }?.let { SmartPlaylistStore(api.storage, it).read() }.orEmpty()
 
@@ -1443,10 +1495,11 @@ class HarmonicastMediaService : MediaLibraryService() {
         playlistActionItem(kind.play(id, shuffle = true), "Shuffle ${kind.label}"),
     )
 
-    private fun playlistActionItem(id: String, title: String) = MediaItem.Builder()
+    private fun playlistActionItem(id: String, title: String, subtitle: String? = null) = MediaItem.Builder()
         .setMediaId(SessionMediaItems.id(id))
         .setMediaMetadata(
-            MediaMetadata.Builder().setTitle(title).setDisplayTitle(title)
+            MediaMetadata.Builder().setTitle(SessionMediaItems.text(title)).setDisplayTitle(SessionMediaItems.text(title))
+                .setSubtitle(subtitle)
                 .setIsPlayable(true).setIsBrowsable(false).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC).build()
         ).build()
 
@@ -1925,6 +1978,7 @@ class HarmonicastMediaService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        getSharedPreferences("harmonicast", Context.MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(mixChanges)
         currentJoin.value = null
         replaceTransport()
         transitions.reset()

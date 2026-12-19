@@ -288,7 +288,8 @@ class SettingsScreenTest {
         compose.runOnIdle { assertEquals("Ember", vm.colorSchemeName) }
         open("Automatic mix")
         compose.onNodeWithText("Plex account").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Increase Prefer higher ratings").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Increase Minimum rating").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Increase Prefer higher ratings").performScrollTo().assertIsDisplayed()
         screenshot("tablet-mix-ember")
     }
 
@@ -308,7 +309,9 @@ class SettingsScreenTest {
         setup()
         open("Automatic ratings")
         compose.onNodeWithText("Examples").performScrollTo().performClick()
-        compose.onNodeWithText("Skip at 75% → 4.9 / 10").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Skip penalty").assertDoesNotExist()
+        compose.onNodeWithText("Next → 5.0 / 10").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Thumbs down → 4.0 / 10").performScrollTo().assertIsDisplayed()
         screenshot("short-landscape-examples")
     }
 
@@ -358,6 +361,29 @@ class SettingsScreenTest {
         open("Automatic mix")
         compose.onNodeWithContentDescription("Increase Prefer higher ratings").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(3, vm.musicTuning.selection); assertFalse(vm.automaticPlexRatings) }
+    }
+
+    @Test fun minimumDefaultsToOneCanBeDisabledAndDoesNotChangeOtherSettings() {
+        setup()
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("harmonicast", Context.MODE_PRIVATE)
+        val storage = AppStorage(prefs).storage
+        open("Automatic mix")
+        compose.onNodeWithContentDescription("Minimum rating: 1.0 / 10").assertIsDisplayed()
+        screenshot("phone-minimum-rating")
+        repeat(2) { compose.onNodeWithContentDescription("Decrease Minimum rating").performClick() }
+        compose.onNodeWithContentDescription("Minimum rating: Off").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Decrease Minimum rating").assertIsNotEnabled()
+        compose.runOnIdle {
+            assertEquals(MinimumRating.OFF, MinimumRating.read(storage))
+            assertEquals(7, vm.replayWindowDays)
+            assertEquals(8, vm.ratedTrackShare)
+            assertFalse(vm.automaticPlexRatings)
+        }
+        repeat(3) { compose.onNodeWithContentDescription("Increase Minimum rating").performClick() }
+        compose.onNodeWithText("Back").performScrollTo().performClick()
+        open("Automatic mix")
+        compose.onNodeWithContentDescription("Minimum rating: 1.5 / 10").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1.5, MinimumRating.read(storage).value, 0.0) }
     }
 
     @Test fun replayWindowDefaultsToWeekAndIsIndependentOfRatingConsent() {

@@ -49,7 +49,7 @@ class CollectionPlaybackUiTest {
                 tracks.mapIndexed { i, song -> PlaylistOccurrence(i + 200L, song.id, i + 5) }, 10, (5..8).toList())
         }
         queue = object : MusicQueue by local.queue {
-            override suspend fun loadPlaylist(id: String, action: PlaylistAction, start: PlaylistStart?, progress: (Int, Int) -> Unit): Int {
+            override suspend fun loadPlaylist(id: String, action: PlaylistAction, start: PlaylistStart?, smart: Boolean, progress: (Int, Int) -> Unit): Int {
                 selection = start
                 progress(5,10)
                 if (block) {

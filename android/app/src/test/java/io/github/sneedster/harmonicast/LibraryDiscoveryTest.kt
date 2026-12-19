@@ -61,7 +61,7 @@ class LibraryDiscoveryTest {
                 !url.path.endsWith("/children") -> collection(JSONObject().put("type", "album").put("ratingKey", key).put("librarySectionID", "7"))
                 url.rawQuery.contains("Start=0") -> collection(row(key).put("parentRatingKey", key), row(key + 1000, section = "9"), total = 5)
                 else -> collection(row(key + 1).put("parentRatingKey", key), row(key + 2).put("parentRatingKey", 900),
-                    row(key + 3).put("parentRatingKey", key), total = 5, offset = 2)
+                    row(key + 3).put("parentRatingKey", key).put("userRating", 1.5), total = 5, offset = 2)
             }
         }.library
         val entries = listOf(artist(10), artist(20)).map { it.copy(kind = BrowseKind.ALBUMS) }
@@ -71,6 +71,9 @@ class LibraryDiscoveryTest {
         assertEquals(2, limited.tracks.size)
         assertTrue(limited.tracks.all { it.origin == SongOrigin.ALBUM_MIX })
         assertEquals(setOf(1, 2), limited.tracks.map { it.id.substringAfterLast(':').toInt() / 10 }.toSet())
+        MinimumRating(4).save(storage)
+        val filtered = library.albumMix(entries, 40, includeRecent = true)
+        assertEquals(setOf(10, 11, 20, 21), filtered.tracks.map { it.id.substringAfterLast(':').toInt() }.toSet())
         assertTrue(runCatching { library.albumMix(entries, 20, perAlbum = 0) }.isFailure)
         assertTrue(runCatching { library.artistMix(entries, 20) }.isFailure)
         assertTrue(runCatching { library.albumMix(entries.take(1) + entries.take(1), 10) }.isFailure)
@@ -91,7 +94,7 @@ class LibraryDiscoveryTest {
                 !url.path.endsWith("allLeaves") -> collection(JSONObject().put("type", "artist")
                     .put("ratingKey", artist).put("librarySectionID", "7"))
                 url.rawQuery.contains("Start=0") -> collection(row(artist, artist, null), row(1000 + artist, artist, "8"), total = 4)
-                else -> collection(row(100 + artist, artist, null), row(200 + artist, artist, null), offset = 2, total = 4)
+                else -> collection(row(100 + artist, artist, null), row(200 + artist, artist, null).put("userRating", 1.5), offset = 2, total = 4)
             }
         }
         RecentTrackPlays(storage).record(song(10).id, System.currentTimeMillis())
@@ -101,6 +104,9 @@ class LibraryDiscoveryTest {
         assertEquals(setOf(20, 110, 210, 220), mix.tracks.map { it.id.substringAfterLast(':').toInt() }.toSet())
         val again = libraryCore.library.artistMix(artists, 20, includeRecent = true)
         assertEquals(5, again.tracks.size)
+        MinimumRating(4).save(storage)
+        val filtered = libraryCore.library.artistMix(artists, 20, includeRecent = true)
+        assertEquals(setOf(10, 20, 110), filtered.tracks.map { it.id.substringAfterLast(':').toInt() }.toSet())
         assertEquals(7, ReplayWindow(storage).days)
     }
 
@@ -112,9 +118,19 @@ class LibraryDiscoveryTest {
         }
         val journey = app.library.sonicJourney(song(1), song(3))
         assertEquals(listOf("Track 1", "Track 2", "Track 4", "Track 3"), journey.map { it.title })
-        assertTrue(journey.all { it.origin == SongOrigin.JOURNEY })
+        assertEquals(SongOrigin.JOURNEY_ENDPOINT, journey.first().origin)
+        assertEquals(SongOrigin.JOURNEY_ENDPOINT, journey.last().origin)
+        assertTrue(journey.drop(1).dropLast(1).all { it.origin == SongOrigin.JOURNEY })
         assertTrue(runCatching { app.library.sonicJourney(song(1), song(1)) }.isFailure)
         assertTrue(runCatching { app.library.sonicJourney(song(1), song(3).copy(id = "plex:other:3")) }.isFailure)
+    }
+
+    @Test fun journeysKeepTheTwoChosenSongsButSkipLowRatedIntermediates() = runBlocking {
+        val app = core { collection(row(1).put("userRating", 0), row(2).put("userRating", 0.9),
+            row(3).put("userRating", 1), row(4), row(5).put("userRating", 0.1)) }
+        val journey = app.library.sonicJourney(song(1), song(5))
+        app.queue.startSelection(journey)
+        assertEquals(listOf(1, 3, 4, 5).map { "Track $it" }, List(4) { app.queue.dequeue().song?.title })
     }
 
     @Test fun unavailableOrForeignPathsAreNeverReplacedWithUnrelatedMusic() = runBlocking {

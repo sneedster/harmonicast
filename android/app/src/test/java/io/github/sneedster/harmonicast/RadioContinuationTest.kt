@@ -32,13 +32,37 @@ class RadioContinuationTest {
                 return JSONObject().put("MediaContainer", JSONObject().put("Metadata", JSONArray().apply {
                     tracks.forEach { song -> put(JSONObject().put("type", "track")
                         .put("ratingKey", song.id.substringAfterLast(':')).put("librarySectionID", "7")
-                        .put("title", song.title).put("grandparentTitle", song.artist).put("distance", 0.01).put("userRating", 8)
+                        .put("title", song.title).put("grandparentTitle", song.artist).put("distance", 0.01).put("userRating", song.rating ?: 8.0)
                         .put("Media", JSONArray().put(JSONObject().put("Part", JSONArray()
                             .put(JSONObject().put("key", "/part/${song.id.substringAfterLast(':')}")))))) }
                 })).toString()
             }
         }
         return LocalHarmonicastCore(source, storage, LocalPlexClient(storage, http))
+    }
+
+    @Test fun radioRefillsAndDetoursRespectTheCutoffWithoutFilteringIndividualRequests() = runBlocking {
+        for (sonic in listOf(false, true)) {
+            val storage = Memory()
+            MinimumRating(12).save(storage)
+            var first = 2
+            val app = core(storage) { url ->
+                val start = if (url.contains("maxDistance=0.5")) 100 else first
+                listOf(song(start).copy(rating = 5.9), song(start + 1).copy(rating = 6.0))
+            }
+            app.playback.publish(song(1), true, false)
+            app.queue.add(song(98).copy(rating = 0.0))
+            assertEquals(1, if (sonic) app.queue.sonicRadio() else app.queue.radio())
+            assertEquals(song(98).id, app.queue.dequeue().song?.id)
+            val next = checkNotNull(app.queue.dequeue().song)
+            assertEquals(song(3).id, next.id)
+            app.playback.publish(next, true, true)
+            first = 10
+            app.queue.enableAutomaticPlayback()
+            assertEquals(listOf(song(11).id), app.queue.songs().map { it.id })
+            assertEquals(1, app.queue.somewhereDifferent())
+            assertEquals(listOf(song(101).id), app.queue.songs().map { it.id })
+        }
     }
 
     @Test fun detourPreservesRequestsAndReturnsToOriginalSeedWithoutChangingDistance() = runBlocking {

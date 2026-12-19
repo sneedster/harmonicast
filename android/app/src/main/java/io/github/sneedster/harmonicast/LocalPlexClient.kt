@@ -468,9 +468,10 @@ class LocalPlexClient(
         ),
     )
 
-    suspend fun jukeboxPools(
+    internal suspend fun jukeboxPools(
         source: PersonalPlexSource,
         limit: Int = 100,
+        minimum: MinimumRating = MinimumRating(),
         eligible: (Song) -> Boolean = { true },
     ): PlexJukeboxPools {
         val bounded = limit.coerceIn(1, 100)
@@ -494,9 +495,12 @@ class LocalPlexClient(
             }
             return candidates.values.toList()
         }
-        val rated = pool("&userRating%3E=1") { (it.rating ?: 0.0) > 1.0 }
+        // Narrow large pools on Plex, leaving a margin for servers with
+        // whole-number filters. Check the exact inclusive boundary locally.
+        val lowerBound = (kotlin.math.ceil(minimum.value).toInt() - 1).coerceAtLeast(0)
+        val rated = pool("&userRating%3E=$lowerBound") { it.rating != null && minimum.accepts(it.rating) }
         val unrated = pool("&userRating=-1") { it.rating == null }
-        val fallback = pool("") { true }
+        val fallback = pool("") { minimum.accepts(it.rating) }
         return PlexJukeboxPools(rated, unrated, fallback)
     }
 
@@ -541,7 +545,7 @@ class LocalPlexClient(
     internal suspend fun favoriteArtworkTracks(source: PersonalPlexSource): List<Song> {
         val ranked = songs(source, serverContainer(source.baseUrl, source.token,
             "/library/sections/${source.libraryKey}/all?type=10&sort=${encodePlex("userRating:desc")}&X-Plex-Container-Start=0&X-Plex-Container-Size=40"))
-        return ranked.filter { (it.rating ?: 0.0) >= 7.0 }.ifEmpty { ranked.filter { (it.rating ?: 0.0) > 1.0 } }
+        return ranked.filter { (it.rating ?: 0.0) >= 7.0 }.ifEmpty { ranked.filter { it.rating != null } }
     }
 
     suspend fun recentlyPlayedTracks(source: PersonalPlexSource, limit: Int = 20): List<Song> = songs(source,
@@ -563,7 +567,8 @@ class LocalPlexClient(
     }
 
     /** Direct artist relationships intersected with a fixed seed's sonic neighborhood. */
-    internal suspend fun artistRadio(source: PersonalPlexSource, seed: Song, excluded: List<Song>, maxDistance: Double): List<Song> {
+    internal suspend fun artistRadio(source: PersonalPlexSource, seed: Song, excluded: List<Song>, maxDistance: Double,
+        minimum: MinimumRating = MinimumRating()): List<Song> {
         require(maxDistance.isFinite() && maxDistance in 0.05..0.30)
         val track = metadata(source, seed.id) ?: return emptyList()
         val freshSeed = mapSong(source, track) ?: return emptyList()
@@ -591,7 +596,8 @@ class LocalPlexClient(
             metadataArray(serverContainer(source.baseUrl, source.token,
                 "/library/metadata/$key/nearest?limit=500&maxDistance=$distance"))
                 .filter { it.optString("librarySectionID") == source.libraryKey }
-                .mapNotNull { item -> mapSong(source, item)?.let { ArtistRadioCandidate(it, item.optDouble("distance")) } }
+                .mapNotNull { item -> mapSong(source, item)?.takeIf { minimum.accepts(it.rating) }
+                    ?.let { ArtistRadioCandidate(it, item.optDouble("distance")) } }
         }
     }
 
@@ -841,7 +847,7 @@ class LocalPlexClient(
             album = item.optString("parentTitle"),
             duration = (item.optLong("duration").coerceAtLeast(0) / 1000).toInt(),
             coverArt = "plex:${encodePlex(source.machineIdentifier)}:$key",
-            rating = item.optDouble("userRating").takeIf { !item.isNull("userRating") },
+            rating = item.trackRating(),
             year = year,
             streamUri = firstPart(item)?.let { authenticatedUrl(source, it) },
             artworkUri = listOf("thumb", "parentThumb", "grandparentThumb").asSequence().map { item.optString(it) }

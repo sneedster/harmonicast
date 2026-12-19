@@ -78,7 +78,7 @@ interface MusicQueue {
     suspend fun startSelection(songs: List<Song>, continueFromId: String? = null) = replace(songs)
     /** Insert only the intermediate songs of a preview before the same queue row. */
     suspend fun connectNext(destinationRow: String, path: List<Song>): Boolean = false
-    suspend fun loadPlaylist(id: String, action: PlaylistAction, start: PlaylistStart? = null,
+    suspend fun loadPlaylist(id: String, action: PlaylistAction, start: PlaylistStart? = null, smart: Boolean = false,
         progress: (Int, Int) -> Unit = { _, _ -> }): Int = 0
     suspend fun startSmart(rules: SmartRules, shuffle: Boolean, fromId: String? = null,
         progress: (Int, Int) -> Unit = { _, _ -> }): Int = 0
@@ -168,7 +168,7 @@ internal suspend fun MusicLibrary.refreshLegacyArtist(song: Song): Song {
     if (song.albumArtist != null) return song
     return try {
         track(song.id)?.let { fresh ->
-            song.copy(artist = fresh.artist, albumArtist = fresh.albumArtist)
+            song.copy(artist = fresh.artist, albumArtist = fresh.albumArtist, rating = fresh.rating)
         } ?: song
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled

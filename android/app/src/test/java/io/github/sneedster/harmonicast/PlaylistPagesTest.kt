@@ -17,6 +17,7 @@ class PlaylistPagesTest {
     private val home = HomeProfileStore(storage).apply { savePersonalSource(source) }
     private var playlists = mapOf(1 to (1..88).toList(), 2 to (101..184).toList(), 3 to (201..241).toList())
     private var deleted = emptySet<Int>()
+    private var low = emptySet<Int>()
     private var foreign = emptySet<Int>()
     private var badTotal = 0
     private var badOffset = 0
@@ -49,6 +50,7 @@ class PlaylistPagesTest {
                 val row = JSONObject().put("ratingKey", i.toString()).put("playlistItemID", 10000L + rows.length() +
                     (uri.queryParameter("X-Plex-Container-Start")?.toLong() ?: 0L)).put("type", if (i == -1) "album" else "track")
                     .put("librarySectionID", if (i in foreign) "2" else "1")
+                if (i in low) row.put("userRating", 0.1)
                 if (!listing) row.put("title", "Song $i").put("grandparentTitle", "Artist")
                     .put("Media", JSONArray().put(JSONObject().put("Part", JSONArray().put(
                         JSONObject().put("key", "/library/parts/$i.mp3")))))
@@ -61,6 +63,22 @@ class PlaylistPagesTest {
     private val core = player()
     private suspend fun take(count: Int, queue: MusicQueue = core.queue): List<Int> =
         List(count) { queue.dequeue().song!!.title.removePrefix("Song ").toInt() }
+
+    @Test fun regularPlaylistKeepsItsOrderWhileAutomaticRunsExcludeLowRatingsAcrossRestarts() = runBlocking {
+        low = setOf(1, 2, 44, 86)
+        val queue = core.queue
+        assertEquals(88, queue.loadPlaylist(playlist(1), PlaylistAction.PLAY))
+        assertEquals((1..88).toList(), take(88))
+        assertEquals(84, queue.loadPlaylist(playlist(1), PlaylistAction.SHUFFLE))
+        assertTrue(queue.songs().all { it.origin == SongOrigin.PLAYLIST_SHUFFLE })
+        assertEquals((1..88).filterNot { it in low }, take(84, player().queue).sorted())
+        val start = PlaylistStart(0, "plex:machine:1", 10000)
+        assertEquals(85, queue.loadPlaylist(playlist(1), PlaylistAction.PLAY, start, smart = true))
+        assertEquals(listOf(1, 3), take(2))
+        low += 80
+        assertEquals((4..88).filterNot { it in low }, take(82, player().queue))
+        assertNull(queue.dequeue().song)
+    }
 
     @Test fun playNextCoversAllPagesBeforeTheRequestAlreadyInTheQueue() = runBlocking {
         val queue = core.queue

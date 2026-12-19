@@ -12,7 +12,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
-import kotlin.math.roundToInt
 
 internal object QueueTransactions { val mutex = Mutex() }
 
@@ -26,6 +25,7 @@ internal data class PreparedTrack(
 )
 
 internal fun notifyLocalArtworkChanged() = LocalCoreEvents.publish(CoreEvent.CHANGED)
+internal fun notifyAutomaticSelectionChanged() = LocalCoreEvents.publish(CoreEvent.QUEUE_CHANGED)
 
 private object LocalCoreEvents {
     val ratingMutex = Mutex()
@@ -43,6 +43,7 @@ class LocalHarmonicastCore(
 ) : HarmonicastCore {
     private val smartOrders = (storage as? SharedPreferencesProfileStorage)?.smartOrders ?: SmartOrderStore(null)
     private val replayWindow = ReplayWindow(storage)
+    private val minimumRating get() = MinimumRating.read(storage)
     private val recentPlays = RecentTrackPlays(storage)
     private fun sourceStillSelected(): Boolean {
         if (storage.read("home.mode") == null) return true
@@ -71,20 +72,23 @@ class LocalHarmonicastCore(
             val now = nowMillis()
             val cutoff = replayWindow.cutoff(now)
             val local = recentPlays.snapshot(now)
+            val minimum = minimumRating
+            fun eligible(song: Song) = minimum.accepts(song.rating) && eligibleForAutomaticMix(song, cutoff, local)
             val candidates = if (mode == MixDiscovery.SHUFFLE) {
-                plex.random(source, 12).filter { eligibleForAutomaticMix(it, cutoff, local) }
+                plex.random(source, 12).filter(::eligible)
             } else if (mode == MixDiscovery.STANDARD) {
-                val pools = plex.jukeboxPools(source, 12) { eligibleForAutomaticMix(it, cutoff, local) }
+                val pools = plex.jukeboxPools(source, 12, minimum, ::eligible)
                 chooseJukeboxTracks(pools, 12, storage.read("local.ratedTrackShare")?.toIntOrNull()?.coerceIn(0, 10) ?: 8,
-                    0, MusicTuningStore(storage).read()).songs
+                    0, MusicTuningStore(storage).read(), minimum = minimum).songs
             } else plex.rediscoveryTracks(source, mode) {
-                eligibleForAutomaticMix(it, cutoff, local) && rediscoveryEligible(it, mode, now, local)
+                eligible(it) && rediscoveryEligible(it, mode, now, local)
             }
             fun covers(tracks: List<Song>) = tracks.filter { it.artworkUri != null }.distinctBy {
                 if (it.album.isNotBlank()) "${it.albumArtist}\u0000${it.album}\u0000${it.year}" else it.artworkUri
             }.take(4)
-            val eligible = covers(candidates)
-            return if (eligible.isEmpty() && mode == MixDiscovery.FORGOTTEN) covers(plex.favoriteArtworkTracks(source)) else eligible
+            val artwork = covers(candidates)
+            return if (artwork.isEmpty() && mode == MixDiscovery.FORGOTTEN)
+                covers(plex.favoriteArtworkTracks(source).filter { minimum.accepts(it.rating) }) else artwork
         }
         override suspend fun letterIndex(kind: BrowseKind) = plex.letterIndex(source, kind)
         override suspend fun browse(kind: BrowseKind, order: BrowseOrder, offset: Int, parent: String?, query: String) = plex.browse(source, kind, order, offset, parent, query)
@@ -120,18 +124,25 @@ class LocalHarmonicastCore(
                 }.awaitAll()
                 check(sourceStillSelected()) { "Plex library changed" }
                 val now = nowMillis()
+                val minimum = minimumRating
                 val cutoff = if (includeRecent) null else replayWindow.cutoff(now)
                 val local = recentPlays.snapshot(now)
                 val waiting = (queue.songs().filter { it.isIndividualRequest } +
                     listOfNotNull(playback.snapshot().nowPlaying.song)).mapTo(mutableSetOf()) { it.id }
                 buildArtistMix(catalogues.map { (name, songs) ->
-                    name to songs.filter { it.id !in waiting && eligibleForAutomaticMix(it, cutoff, local) }
+                    name to songs.filter { it.id !in waiting && minimum.accepts(it.rating) && eligibleForAutomaticMix(it, cutoff, local) }
                 }, count, limitPerSelection = limit, origin = if (kind == BrowseKind.ARTISTS) SongOrigin.ARTIST_MIX else SongOrigin.ALBUM_MIX)
             }
         }
         override suspend fun sonicJourney(from: Song, to: Song): List<Song> {
             check(sourceStillSelected()) { "Plex library changed" }
-            return plex.sonicJourney(source, from, to).also { check(sourceStillSelected()) { "Plex library changed" } }
+            val path = plex.sonicJourney(source, from, to)
+            check(sourceStillSelected()) { "Plex library changed" }
+            val minimum = minimumRating
+            return path.mapIndexedNotNull { index, song ->
+                if (index == 0 || index == path.lastIndex) song.copy(origin = SongOrigin.JOURNEY_ENDPOINT)
+                else song.takeIf { minimum.accepts(it.rating) }
+            }
         }
         override suspend fun artist(query: String) = plex.artist(source, query)
         override suspend fun discovery(song: Song) = plex.discovery(source, song)
@@ -139,7 +150,7 @@ class LocalHarmonicastCore(
             check(sourceStillSelected() && !NearbyGuestParticipation.active) { "Plex library changed" }
             val now = nowMillis()
             val tally = ShuffleTally(now, replayWindow.days, playback.snapshot().nowPlaying.song?.id,
-                queue.songs(), recentPlays.snapshot(now))
+                queue.songs(), recentPlays.snapshot(now), minimumRating)
             return plex.scanForShuffle(source, tally) { checked, total ->
                 check(sourceStillSelected() && !NearbyGuestParticipation.active) { "Plex library changed" }
                 progress(checked, total)
@@ -214,6 +225,7 @@ class LocalHarmonicastCore(
 
     internal fun stillNext(prepared: PreparedTrack): Boolean {
         if (!currentHead(prepared.expected, prepared.epoch, prepared.occurrence)) return false
+        if (!minimumRating.allowsQueued(prepared.song)) return false
         if (prepared.expected.isManual || prepared.expected.isRadio) return true
         val now = nowMillis()
         return prepared.replayDays == replayWindow.days &&
@@ -306,10 +318,12 @@ class LocalHarmonicastCore(
             val days = replayWindow.days
             val cutoff = replayWindow.cutoff(nowMillis())
             val automatic = !candidate.isManual && !candidate.isRadio
-            val cached = offline?.song(source, candidate.id)
+            val minimum = minimumRating
+            val blocked = !minimum.allowsQueued(candidate)
+            val cached = if (blocked) null else offline?.song(source, candidate.id)
             val needsLookup = cached == null && (automatic && cutoff != null || candidate.albumArtist == null ||
                 requirePlayable && candidate.streamUri.isNullOrBlank())
-            var selected: Song? = if (needsLookup) {
+            var selected: Song? = if (blocked) null else if (needsLookup) {
                 val result = whileCurrent({ currentHead(candidate, epoch, occurrence) }) {
                     resolveQueuedSong(candidate, cutoff, automatic, null, requirePlayable)
                 } ?: continue
@@ -318,6 +332,9 @@ class LocalHarmonicastCore(
             currentCoroutineContext().ensureActive()
             val changed = QueueTransactions.mutex.withLock {
                 if (!currentHead(candidate, epoch, occurrence)) return@withLock true
+                if (candidate.isAutomaticPick && minimum != minimumRating) return@withLock true
+                // Recheck fresh metadata, including when repeat protection is off.
+                selected = selected?.takeIf(minimum::allowsQueued)
                 if (automatic && days == 0 && replayWindow.days != 0) return@withLock true
                 if (automatic) selected = selected?.takeIf {
                     eligibleForAutomaticMix(it, replayWindow.cutoff(nowMillis()), recentPlays.snapshot(nowMillis()))
@@ -328,7 +345,7 @@ class LocalHarmonicastCore(
             if (changed) continue
             if (selected == null || consume) LocalCoreEvents.publish(CoreEvent.QUEUE_CHANGED)
             selected?.let { return PreparedTrack(candidate, it, epoch, occurrence, replayWindow.days) }
-            if (automatic) removedAutomatic = true
+            if (candidate.isAutomaticPick) removedAutomatic = true
         }
         return null
     }
@@ -399,7 +416,10 @@ class LocalHarmonicastCore(
                 check(playback.snapshot().nowPlaying.song?.id == continueFromId) { "The song changed. Start the journey again." }
             }
             val requests = songs().filter { it.isIndividualRequest }
+            val minimum = minimumRating
             val tracks = songs.map { it.copy(isManual = true, isRadio = false, isPlaylistTrack = true) }
+                .filter(minimum::allowsQueued)
+            check(tracks.isNotEmpty()) { ReplayWindow.EMPTY_MESSAGE }
             resetQueue(if (continueFromId == null) tracks.take(1) + requests + tracks.drop(1) else requests + tracks)
         }
         override suspend fun connectNext(destinationRow: String, path: List<Song>): Boolean = QueueTransactions.mutex.withLock {
@@ -416,6 +436,7 @@ class LocalHarmonicastCore(
             val songs = path.subList(1, path.lastIndex).map {
                 it.copy(isManual = true, isPlaylistTrack = true, isRadio = false, albumSequenceId = null, origin = SongOrigin.JOURNEY)
             }
+            if (!songs.all(minimumRating::allowsQueued)) return@withLock false
             insertCollection(view.songs, songs, next = true)
             true
         }
@@ -425,7 +446,8 @@ class LocalHarmonicastCore(
             require(fromId == null || !shuffle)
             val epoch = mixEpoch()
             check(sourceStillSelected()) { "Plex library changed" }
-            val ids = plex.smartKeys(source, rules, shuffle) { loaded, total ->
+            val minimum = minimumRating
+            val ids = plex.smartKeys(source, rules, shuffle, minimum, fromId) { loaded, total ->
                 check(sourceStillSelected() && epoch == mixEpoch()) { "Player changed" }
                 progress(loaded, total)
             }
@@ -438,22 +460,28 @@ class LocalHarmonicastCore(
                 if (index < 0) throw PlaylistChanged()
                 ids.subList(index, ids.size)
             }
-            return installOrder(order, epoch, PlaylistAction.PLAY, smart = true, expectedFirstId = fromId)
+            return installOrder(order, epoch, PlaylistAction.PLAY, smart = true, expectedFirstId = fromId,
+                minimum = minimum, finite = true)
         }
 
-        override suspend fun loadPlaylist(id: String, action: PlaylistAction, start: PlaylistStart?, progress: (Int, Int) -> Unit): Int {
+        override suspend fun loadPlaylist(id: String, action: PlaylistAction, start: PlaylistStart?, smart: Boolean,
+            progress: (Int, Int) -> Unit): Int {
             require(start == null || action == PlaylistAction.PLAY)
             val epoch = mixEpoch()
             check(sourceStillSelected()) { "Plex library changed" }
-            val ids = plex.playlistOrder(source, id, action == PlaylistAction.SHUFFLE, start) { loaded, total ->
+            val shuffle = action == PlaylistAction.SHUFFLE
+            val minimum = if (smart || shuffle) minimumRating else MinimumRating.OFF
+            val ids = plex.playlistOrder(source, id, shuffle, start, minimum) { loaded, total ->
                 check(sourceStillSelected() && epoch == mixEpoch()) { "Player changed" }
                 progress(loaded, total)
             }
-            return installOrder(ids, epoch, action, smart = false, expectedFirstId = start?.songId)
+            return installOrder(ids, epoch, action, smart, start?.songId, minimum)
         }
 
         private suspend fun installOrder(ids: List<Long>, epoch: String?, action: PlaylistAction, smart: Boolean,
-            expectedFirstId: String?): Int {
+            expectedFirstId: String?, minimum: MinimumRating, finite: Boolean = false): Int {
+            val shuffled = action == PlaylistAction.SHUFFLE
+            val origin = playlistOrigin(smart, shuffled)
             if (ids.isEmpty() && expectedFirstId != null) throw PlaylistChanged()
             if (ids.isEmpty()) return 0
             var created: String? = null
@@ -461,18 +489,19 @@ class LocalHarmonicastCore(
                 val order = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     smartOrders.create(ids).also { created = it }
                 }
-                val first = plex.smartBatch(source, smartOrders, order, 0, ids.size, smart)
+                val first = plex.smartBatch(source, smartOrders, order, 0, ids.size, origin, minimum, expectedFirstId)
                 if (expectedFirstId != null && first.songs.firstOrNull()?.id != expectedFirstId) throw PlaylistChanged()
                 if (first.songs.isEmpty()) return 0
                 val more = if (first.finished) null else PlaylistPageCursor(order, first.cursor, ids.size, 0, smart,
-                    beforeRequests = action == PlaylistAction.NEXT)
+                    beforeRequests = action == PlaylistAction.NEXT, shuffled = shuffled)
                 currentCoroutineContext().ensureActive()
                 QueueTransactions.mutex.withLock {
                     check(sourceStillSelected() && epoch == mixEpoch()) { "Player changed" }
+                    check(origin == null || minimum == minimumRating) { "Minimum rating changed. Start the playlist again." }
                     val current = songs()
                     if (action == PlaylistAction.PLAY || action == PlaylistAction.SHUFFLE) {
                         val requests = current.filter { it.isIndividualRequest }
-                        val pages = PlaylistPages(finite = smart).insert(true, first.songs.size, 0, more)
+                        val pages = PlaylistPages(finite = finite).insert(true, first.songs.size, 0, more)
                         resetQueue(first.songs.take(1) + requests + first.songs.drop(1), pages = pages)
                     } else {
                         insertCollection(current, first.songs, action == PlaylistAction.NEXT, more)
@@ -509,8 +538,9 @@ class LocalHarmonicastCore(
             val next = pages.segments.firstOrNull() ?: return@withLock
             if (!sourceStillSelected() || epoch != mixEpoch() || pages != PlaylistPages.read(storage)) return@withLock
             if (!early && pages.dueBefore(songs().firstOrNull()) == null) return@withLock
+            val minimum = minimumRating
             val batch = try {
-                plex.smartBatch(source, smartOrders, next.order, next.cursor, next.count, next.smart)
+                plex.smartBatch(source, smartOrders, next.order, next.cursor, next.count, next.origin, minimum)
             } catch (_: MissingPlaylistOrder) {
                 // Only a permanently missing or damaged local snapshot is
                 // retired. A server outage leaves all positions retryable.
@@ -526,6 +556,7 @@ class LocalHarmonicastCore(
             currentCoroutineContext().ensureActive()
             QueueTransactions.mutex.withLock commit@{
                 if (!sourceStillSelected() || epoch != mixEpoch() || pages != PlaylistPages.read(storage)) return@commit
+                if (next.origin != null && minimum != minimumRating) return@commit
                 // A guest can request a song during the fetch. Keep it ahead of this page.
                 val waiting = songs()
                 val pos = pages.boundary(waiting, next)
@@ -540,7 +571,9 @@ class LocalHarmonicastCore(
         }
         override suspend fun clear() = replace(emptyList())
         override suspend fun replace(songs: List<Song>, offline: Boolean) = QueueTransactions.mutex.withLock {
-            resetQueue(songs, offline)
+            val tracks = songs.filter(minimumRating::allowsQueued)
+            check(songs.isEmpty() || tracks.isNotEmpty()) { ReplayWindow.EMPTY_MESSAGE }
+            resetQueue(tracks, offline)
         }
         private fun resetQueue(tracks: List<Song>, offline: Boolean = false, mode: MixDiscovery? = null,
             pages: PlaylistPages = PlaylistPages()) {
@@ -566,12 +599,13 @@ class LocalHarmonicastCore(
         override suspend fun sonicRadio() = startStation(detour = false, sonic = true)
 
         private suspend fun stationSongs(seed: Song, excluded: List<Song>, distance: Double, sonic: Boolean): List<Song> {
-            if (!sonic) return plex.artistRadio(source, seed, excluded, distance)
+            val minimum = minimumRating
+            if (!sonic) return plex.artistRadio(source, seed, excluded, distance, minimum)
             val now = nowMillis()
             val local = recentPlays.snapshot(now)
             val cutoff = replayWindow.cutoff(now)
             val matches = plex.related(source, seed.id, 500, distance)
-                .filter { eligibleForAutomaticMix(it, cutoff, local) }
+                .filter { minimum.accepts(it.rating) && eligibleForAutomaticMix(it, cutoff, local) }
             return sonicRadioBatch(seed, excluded, matches)
         }
 
@@ -593,14 +627,18 @@ class LocalHarmonicastCore(
             val candidates = if (detour) {
                 val near = plex.related(source, current.id, 100, distance)
                 val far = plex.related(source, current.id, 500, 0.50)
-                distinctRadioTracks(current, queued + near + recent, far).shuffled().map { it.copy(origin = SongOrigin.DETOUR) }
+                val minimum = minimumRating
+                distinctRadioTracks(current, queued + near + recent, far.filter { minimum.accepts(it.rating) })
+                    .shuffled().map { it.copy(origin = SongOrigin.DETOUR) }
             } else stationSongs(current, queued.filter { it.isIndividualRequest } + recent, distance, sonic)
             currentCoroutineContext().ensureActive()
             return QueueTransactions.mutex.withLock {
                 if (!sourceStillSelected() || epoch != mixEpoch() ||
                     playback.snapshot().nowPlaying.song?.id != current.id) return@withLock 0
                 val requests = songs().filter { it.isIndividualRequest }
+                val minimum = minimumRating
                 val additions = distinctRadioTracks(current, requests + readSongs("local.radioRecent"), candidates)
+                    .filter { minimum.accepts(it.rating) }
                     .take(if (detour) 3 else 20).map { it.copy(isManual = false, isRadio = true) }
                 if (additions.isEmpty()) {
                     if (!detour) {
@@ -639,8 +677,10 @@ class LocalHarmonicastCore(
                 if (!sourceStillSelected() || epoch != mixEpoch() || storage.read("local.radioActive") != "true") return@commit
                 val waiting = songs()
                 if (waiting.any { it.isRadio }) return@commit
+                val minimum = minimumRating
                 val additions = if (seed == null) emptyList() else
                     distinctRadioTracks(seed, waiting + readSongs("local.radioRecent"), candidates)
+                        .filter { minimum.accepts(it.rating) }
                         .map { it.copy(isManual = false, isRadio = true) }
                 storage.write(mapOf("local.queue" to readQueue().encode(waiting + additions),
                     "local.radioReturnSeed" to "", ReplayWindow.STATUS_KEY to
@@ -662,6 +702,17 @@ class LocalHarmonicastCore(
                 refillStation(initialEpoch)
                 return
             }
+            // A minimum change discards an in-flight batch. Retry from the
+            // uncommitted position so a foreground Next doesn't stop playback.
+            while (initialEpoch == mixEpoch() && sourceStillSelected()) {
+                currentCoroutineContext().ensureActive()
+                val minimum = minimumRating
+                fillAutomaticMix(initialEpoch, minimum)
+                if (minimum == minimumRating) return
+            }
+        }
+
+        private suspend fun fillAutomaticMix(epoch: String?, minimum: MinimumRating) {
             val settings = offline?.cacheSettings
             val state = playback.snapshot()
             // The file cache includes the currently playing track. Even a
@@ -673,17 +724,17 @@ class LocalHarmonicastCore(
             if (waiting.isEmpty() || (topUp && waiting.size < target)) {
                 val excluded = (waiting.map { it.id } + listOfNotNull(state.nowPlaying.song?.id)).toSet()
                 val needed = (target - waiting.size).coerceAtLeast(1)
-                val epoch = initialEpoch
                 val now = nowMillis()
                 val days = replayWindow.days
                 val cutoff = replayWindow.cutoff(now)
                 val local = recentPlays.snapshot(now)
                 val mode = MixPresetStore(storage).discovery
-                fun eligible(song: Song) = song.id !in excluded && eligibleForAutomaticMix(song, cutoff, local)
+                fun eligible(song: Song) = song.id !in excluded && minimum.accepts(song.rating) &&
+                    eligibleForAutomaticMix(song, cutoff, local)
                 val start = storage.read("local.jukeboxMixIndex")?.toIntOrNull()?.coerceAtLeast(0) ?: 0
                 val savedDeck = storage.read(ShuffleDeck.KEY)
                 val tally = if (mode == MixDiscovery.SHUFFLE)
-                    ShuffleTally(now, days, state.nowPlaying.song?.id, waiting, local) else null
+                    ShuffleTally(now, days, state.nowPlaying.song?.id, waiting, local, minimum) else null
                 val shuffle = if (tally != null) {
                     // Start after at most one group of successful row lookups. The
                     // existing cache job fills the rest once the first song starts.
@@ -702,19 +753,19 @@ class LocalHarmonicastCore(
                     }
                 } else null
                 val selected = shuffle?.songs ?: run {
-                    val pools = if (mode == MixDiscovery.STANDARD) plex.jukeboxPools(source, eligible = ::eligible)
+                    val pools = if (mode == MixDiscovery.STANDARD) plex.jukeboxPools(source, minimum = minimum, eligible = ::eligible)
                     else plex.rediscoveryTracks(source, mode) {
                         eligible(it) && rediscoveryEligible(it, mode, nowMillis(), local)
-                    }.let { PlexJukeboxPools(it.filter { song -> (song.rating ?: 0.0) > 1.0 }, it.filter { song -> song.rating == null }, it) }
+                    }.let { PlexJukeboxPools(it.filter { song -> song.rating != null }, it.filter { song -> song.rating == null }, it) }
                     chooseJukeboxTracks(pools, needed, ratedTrackShare(), start, MusicTuningStore(storage).read(),
-                        existingSongs = listOfNotNull(state.nowPlaying.song) + waiting).songs
+                        existingSongs = listOfNotNull(state.nowPlaying.song) + waiting, minimum = minimum).songs
                 }
                 currentCoroutineContext().ensureActive()
                 // Another refill, request or explicit mode change may have won while Plex was loading.
                 QueueTransactions.mutex.withLock {
                     if (storage.read("local.radioActive") == "true" || storage.read("local.offlinePlayback") == "true" ||
                         epoch != storage.read("local.mixEpoch") || !sourceStillSelected() ||
-                        mode != MixPresetStore(storage).discovery) return@withLock
+                        mode != MixPresetStore(storage).discovery || minimum != minimumRating) return@withLock
                     if (shuffle != null && (savedDeck != storage.read(ShuffleDeck.KEY) || days != replayWindow.days)) return@withLock
                     val latest = songs()
                     val playing = playback.snapshot().nowPlaying.song?.id
@@ -842,21 +893,18 @@ class LocalHarmonicastCore(
             if (!sourceStillSelected()) return
             if (event == "complete" || event == "skip") recentPlays.record(song.id, nowMillis())
             ListeningHistory(storage).appendOnWorker(song, event, progress, nowMillis(), ::sourceStillSelected)
+            // Next is navigation. A thumbs-down already applied its own rating before FORCE_SKIP.
+            if (event != "complete") return
             try {
-                if (sourceStillSelected() && storage.read("local.offlinePlayback") != "true" && offline?.connected() != false && PlexAccessPolicy.forSource(configuredSource, joinedGuest = false).canRateTracks && AutomaticPlexRatings(storage).enabled && event in setOf("complete", "skip")) {
-                    LocalCoreEvents.ratingMutex.withLock {
-                        if (AutomaticPlexRatings(storage).enabled) {
-                            val current = plex.track(source, song.id)
-                            if (current != null) {
-                                val adjusted = adjustPersonalRating(current.rating, event, progress, current.viewCount,
-                                    MusicTuningStore(storage).read())
-                                if (adjusted != (current.rating ?: 5.0) && AutomaticPlexRatings(storage).enabled && sourceStillSelected()) {
-                                    val saved = plex.rate(source, song.id, adjusted)
-                                    updateDisplayedRating(song.id, saved)
-                                }
-                            }
-                        }
-                    }
+                if (!canBoostRating()) return
+                LocalCoreEvents.ratingMutex.withLock {
+                    val tuning = MusicTuningStore(storage)
+                    if (!canBoostRating() || tuning.read().completion == 0) return@withLock
+                    val current = plex.track(source, song.id) ?: return@withLock
+                    val adjusted = tuning.read().ratingAfterCompletion(current.rating, current.viewCount)
+                    if (adjusted <= (current.rating ?: 5.0) || !canBoostRating()) return@withLock
+                    val saved = plex.rate(source, song.id, adjusted)
+                    updateStoredRating(song.id, saved)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -864,6 +912,10 @@ class LocalHarmonicastCore(
                 android.util.Log.w("HarmonicastCore", "Could not update automatic rating (${e.javaClass.simpleName})")
             }
         }
+
+        private fun canBoostRating() = sourceStillSelected() && AutomaticPlexRatings(storage).enabled &&
+            storage.read("local.offlinePlayback") != "true" && offline?.connected() != false &&
+            PlexAccessPolicy.forSource(configuredSource, joinedGuest = false).canRateTracks
     }
 
     override val guests: GuestControl = object : GuestControl {
@@ -890,23 +942,41 @@ class LocalHarmonicastCore(
                 ?: throw IllegalStateException("No song is currently playing")
             val fresh = plex.track(source, current.id) ?: current
             check(sourceStillSelected()) { "Plex library changed" }
-            val points = ((fresh.rating ?: 5.0) * 10).toInt()
-            val saved = plex.rate(source, current.id, (points + if (up) 10 else -10).coerceIn(0, 100) / 10.0)
+            val saved = plex.rate(source, current.id, ratingAfterVote(fresh.rating, up))
             if (!sourceStillSelected()) return@withLock
-            updateDisplayedRating(current.id, saved)
-            if (shouldSkipAfterVote(up, state.isAutoQueue) && playback.snapshot().nowPlaying.song?.id == current.id) LocalCoreEvents.publish(CoreEvent.FORCE_SKIP)
+            updateStoredRating(current.id, saved, skip = shouldSkipAfterVote(up, state.isAutoQueue))
         }
     }
 
-    private fun updateDisplayedRating(id: String, rating: Double) {
-        if (!sourceStillSelected()) return
-        val state = storage.read("local.playback")?.let(::JSONObject) ?: return
-        val song = state.optJSONObject("song")?.let(::decodeSong) ?: return
+    private suspend fun updateStoredRating(id: String, rating: Double, skip: Boolean = false) {
+        val queueChanged = QueueTransactions.mutex.withLock {
+            if (!sourceStillSelected()) return
+            val rows = readQueue().withRating(id, rating)
+            if (rows != null) storage.write(mapOf("local.queue" to rows))
+            rows != null
+        }
+        if (queueChanged) LocalCoreEvents.publish(CoreEvent.QUEUE_CHANGED)
         // A Plex request can finish after the listener has moved to the next track.
-        if (song.id != id) return
-        state.put("song", encodeSong(song.copy(rating = rating)))
-        storage.write(mapOf("local.playback" to state.toString()))
-        LocalCoreEvents.publish(CoreEvent.CHANGED)
+        val state = storage.read("local.playback")?.let(::JSONObject)
+        val song = state?.optJSONObject("song")?.let(::decodeSong)
+        if (song?.id == id && sourceStillSelected()) {
+            state.put("song", encodeSong(song.copy(rating = rating)))
+            storage.write(mapOf("local.playback" to state.toString()))
+            LocalCoreEvents.publish(CoreEvent.CHANGED)
+            if (skip) {
+                val latest = playback.snapshot()
+                if (latest.isAutoQueue && latest.nowPlaying.song?.id == id) LocalCoreEvents.publish(CoreEvent.FORCE_SKIP)
+            }
+        }
+        if (offline != null && sourceStillSelected()) {
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { offline.updateRating(source, id, rating) }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                // A failed cache write must never invite another vote after Plex accepted the first.
+                android.util.Log.w("HarmonicastCore", "Could not refresh offline rating (${e.javaClass.simpleName})")
+            }
+        }
     }
 
     // Bounded radio-session memory; source changes and queue clear reset it.
@@ -936,6 +1006,11 @@ class LocalHarmonicastCore(
             if (newHead) put("local.queueHead", java.util.UUID.randomUUID().toString())
         })
     }
+}
+
+internal fun ratingAfterVote(rating: Double?, up: Boolean): Double {
+    val points = ((rating ?: 5.0) * 10).toInt()
+    return (points + if (up) 10 else -10).coerceIn(0, 100) / 10.0
 }
 
 internal fun shouldSkipAfterVote(up: Boolean, isAutoQueue: Boolean) = !up && isAutoQueue
@@ -972,6 +1047,7 @@ internal fun chooseJukeboxTracks(
     mixIndex: Int,
     tuning: MusicTuning = MusicTuning(),
     existingSongs: List<Song> = emptyList(),
+    minimum: MinimumRating = MinimumRating(),
     random: () -> Double = Math::random,
 ): JukeboxSelection {
     val chosen = mutableListOf<Song>()
@@ -981,6 +1057,14 @@ internal fun chooseJukeboxTracks(
     val albums = existingSongs.mapTo(mutableSetOf(), ::albumKey)
     var cursor = mixIndex.coerceAtLeast(0)
     val ratedSlots = ratedShare.coerceIn(0, 10)
+    val rated = pools.rated.filter { it.rating != null && minimum.accepts(it.rating) }
+    val unrated = pools.unrated.filter { it.rating == null }
+    val fallback = pools.fallback.filter {
+        when (it.rating) {
+            null -> ratedSlots < 10
+            else -> ratedSlots > 0 && minimum.accepts(it.rating)
+        }
+    }
     fun pick(pool: List<Song>, preferUnusedAlbums: Boolean): Song? {
         val eligible = pool.filterNot { it.id in used }
         if (eligible.isEmpty()) return null
@@ -997,20 +1081,13 @@ internal fun chooseJukeboxTracks(
         val slot = cursor % 10
         val unratedSlots = 10 - ratedSlots
         val exploration = ((slot + 1) * unratedSlots) / 10 > (slot * unratedSlots) / 10
-        val primary = if (exploration) pools.unrated else pools.rated
-        val secondary = if (exploration) pools.rated else pools.unrated
-        val strictFallback = when (ratedSlots) {
-            0 -> pools.fallback.filter { it.rating == null }
-            10 -> pools.fallback.filter { (it.rating ?: 0.0) > 1.0 }
-            else -> pools.fallback
-        }
+        val primary = if (exploration) unrated else rated
+        val secondary = if (exploration) rated else unrated
         // Look for a fresh album in every allowed pool before relaxing album
         // avoidance. Try same-category fallback tracks first to preserve the mix.
-        val primaryFallback = strictFallback.filter {
-            if (exploration) it.rating == null else (it.rating ?: 0.0) > 1.0
-        }
+        val primaryFallback = fallback.filter { exploration == (it.rating == null) }
         val allowedPools = listOf(primary, primaryFallback) +
-            (if (ratedSlots in 1..9) listOf(secondary) else emptyList()) + listOf(strictFallback)
+            (if (ratedSlots in 1..9) listOf(secondary) else emptyList()) + listOf(fallback)
         val song = allowedPools.firstNotNullOfOrNull { pick(it, preferUnusedAlbums = true) }
             ?: allowedPools.firstNotNullOfOrNull { pick(it, preferUnusedAlbums = false) }
             ?: break
@@ -1031,14 +1108,3 @@ internal fun albumKey(song: Song): String =
     else "${song.albumArtist ?: ""}\u0000${song.album}".lowercase()
 
 internal const val ARTIST_RADIO_EMPTY_MESSAGE = "No fresh songs from this artist or related artists match the starting song's sound. Try Artist Radio from another song or start your automatic mix."
-
-internal fun adjustPersonalRating(rating: Double?, event: String, progress: Double, viewCount: Int,
-    tuning: MusicTuning = MusicTuning()): Double {
-    val points = (((rating ?: 5.0) * 10).toInt()).coerceIn(0, 100)
-    val delta = if (event == "complete") {
-        (0.5 * tuning.completionMultiplier * (1 + tuning.repeatMultiplier * kotlin.math.ln(viewCount.coerceAtLeast(0) + 1.0))).roundToInt()
-    } else if (event == "skip") {
-        -(3 * tuning.skipMultiplier * (1 - progress.coerceIn(0.0, 1.0))).roundToInt()
-    } else 0
-    return (points + delta).coerceIn(0, 100) / 10.0
-}

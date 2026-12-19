@@ -5,7 +5,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 enum class MixDiscovery(val title: String, val description: String) {
-    SHUFFLE("Shuffle library", "Every playable track has an equal chance, regardless of rating. Your repeat window still applies."),
+    SHUFFLE("Shuffle library", "Every eligible track has an equal chance. Your minimum rating and repeat window still apply."),
     STANDARD("Your usual mix", "Favorites and fresh discoveries"),
     FORGOTTEN("Forgotten favorites", "Rated 7 or higher, last heard at least 90 days ago"),
     UNDERPLAYED("Underplayed tracks", "One to three recorded Plex plays"),
@@ -13,6 +13,12 @@ enum class MixDiscovery(val title: String, val description: String) {
 }
 internal data class MixPreset(val id: String, val name: String, val ratedShare: Int, val selection: Int,
     val replayDays: Int, val discovery: MixDiscovery = MixDiscovery.STANDARD)
+internal val builtInMixPresets = listOf(
+    MixPreset("familiar", "Familiar favorites", 10, 3, 7),
+    MixPreset("discovery", "Mostly undiscovered", 2, 1, 14),
+    MixPreset("deep", "Deep cuts", 6, 0, 30, MixDiscovery.UNDERPLAYED),
+)
+
 internal class MixPresetStore(private val storage: ProfileStorage) {
     var discovery: MixDiscovery
         get() = runCatching { MixDiscovery.valueOf(storage.read("local.mixDiscovery").orEmpty()) }.getOrDefault(MixDiscovery.STANDARD)
@@ -38,8 +44,8 @@ internal class MixPresetStore(private val storage: ProfileStorage) {
         require(preset.ratedShare in 0..10 && preset.selection in 0..4 && preset.replayDays in ReplayWindow.DAY_OPTIONS)
         val tuning = MusicTuningStore(storage).read()
         // Only selection changes: presets never grant consent or change rating adjustments.
-        MusicTuningStore(storage).write(tuning.copy(selection = preset.selection))
-        storage.write(mapOf("local.ratedTrackShare" to preset.ratedShare.toString(),
+        storage.write(mapOf(MusicTuningStore.KEY to tuning.copy(selection = preset.selection).encode(),
+            "local.ratedTrackShare" to preset.ratedShare.toString(),
             ReplayWindow.SETTING_KEY to preset.replayDays.toString(), "local.mixDiscovery" to preset.discovery.name,
             ReplayWindow.STATUS_KEY to ""))
     }

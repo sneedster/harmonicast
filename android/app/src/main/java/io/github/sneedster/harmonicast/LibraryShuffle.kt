@@ -50,10 +50,10 @@ internal data class ShuffleBatch(val songs: List<Song>, val deck: ShuffleDeck, v
 private const val SPARSE_LIMIT = 100_000
 
 /** Read just the pages the permutation touches, never metadata in arrival
- * order. Retain IDs and play dates for this refill only. Album art, URLs
+ * order. Retain IDs, ratings and play dates for this refill only. Album art, URLs
  * and titles are discarded as soon as each projected page is checked. */
 private class SparseShuffle(private val client: LocalPlexClient, private val source: PersonalPlexSource, val size: Int) {
-    private class Row(val id: String, val playedAt: Long?)
+    private class Row(val id: String, val playedAt: Long?, val rating: Double?)
     private val read = BooleanArray(size)
     private val rows = arrayOfNulls<Row>(size)
 
@@ -63,14 +63,14 @@ private class SparseShuffle(private val client: LocalPlexClient, private val sou
             while (!read[position]) {
                 while (read[offset]) offset++
                 val (count, _) = client.readShufflePage(source, offset, size) { index, song ->
-                    rows[index] = song?.takeIf { it.streamUri != null }?.let { Row(it.id, it.lastPlayedAtMillis) }
+                    rows[index] = song?.takeIf { it.streamUri != null }?.let { Row(it.id, it.lastPlayedAtMillis, it.rating) }
                     read[index] = true
                 }
                 offset += count
             }
         }
         val row = rows[position]
-        return if (tally.exclude(row?.id, row?.playedAt)) null else row?.id
+        return if (tally.exclude(row?.id, row?.playedAt, row?.rating)) null else row?.id
     }
 }
 

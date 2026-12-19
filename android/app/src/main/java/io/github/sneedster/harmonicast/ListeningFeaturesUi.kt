@@ -18,11 +18,9 @@ import kotlinx.coroutines.launch
     var name by rememberSaveable { mutableStateOf("") }
     var remove by remember { mutableStateOf<MixPreset?>(null) }
     Text("Mix presets", style = MaterialTheme.typography.titleMedium)
-    SettingsDescription("Save the balance, selection preference, repeat window, and discovery mode. A matching name replaces that preset. Rating consent and rating adjustments stay as they are.")
+    SettingsDescription("Save the balance, selection preference, repeat window, and discovery mode. A matching name replaces that preset. Your minimum rating and automatic rating settings stay the same.")
     val enabled = vm.isPersonalMode && vm.isHost && !vm.settingsSaving
-    val builtIn = listOf(MixPreset("familiar", "Familiar favorites", 10, 3, 7),
-        MixPreset("discovery", "Mostly undiscovered", 2, 1, 14), MixPreset("deep", "Deep cuts", 6, 0, 30, MixDiscovery.UNDERPLAYED))
-    (builtIn + vm.mixPresets).forEach { preset ->
+    (builtInMixPresets + vm.mixPresets).forEach { preset ->
         Row(Modifier.fillMaxWidth()) {
             OutlinedButton(onClick = { vm.applyMixPreset(preset) }, enabled = enabled, modifier = Modifier.weight(1f).tvFocusFeedback()) { Text(preset.name) }
             if (preset in vm.mixPresets) TextButton(onClick = { remove = preset }, enabled = enabled, modifier = Modifier.tvFocusFeedback()) { Text("Remove") }
@@ -149,7 +147,7 @@ import kotlinx.coroutines.launch
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { vm.playOffline(tracks) }, enabled = tracks.isNotEmpty() && vm.isActivePlayer, modifier = Modifier.tvFocusFeedback()) { Text("Play downloads") }
-                    OutlinedButton(onClick = { vm.playOffline(tracks.shuffled()) }, enabled = tracks.size > 1 && vm.isActivePlayer, modifier = Modifier.tvFocusFeedback()) { Text("Shuffle") }
+                    OutlinedButton(onClick = { vm.playOffline(tracks, shuffle = true) }, enabled = tracks.size > 1 && vm.isActivePlayer, modifier = Modifier.tvFocusFeedback()) { Text("Shuffle") }
                 }
                 if (pending.isNotEmpty()) TextButton(onClick = { store.cancel(source) }, modifier = Modifier.tvFocusFeedback()) { Text("Cancel downloads") }
                 if (pending.isNotEmpty()) SettingsDescription("${pending.size} downloads waiting or running. Wi-Fi-only downloads wait for an unmetered connection.")

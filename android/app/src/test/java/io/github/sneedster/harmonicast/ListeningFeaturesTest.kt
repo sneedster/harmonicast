@@ -116,18 +116,18 @@ class ListeningFeaturesTest {
     @Test fun presetRoundTripPreservesRatingConsentAndTuning() {
         val memory = Memory()
         AutomaticPlexRatings(memory).enabled = false
-        MusicTuningStore(memory).write(MusicTuning(4, 1, 3, 0))
+        MusicTuningStore(memory).write(MusicTuning(completion = 4, repeat = 3, selection = 0))
         memory.write(mapOf("local.ratedTrackShare" to "3"))
         ReplayWindow(memory).days = 14
         val store = MixPresetStore(memory); store.discovery = MixDiscovery.UNPLAYED
         val saved = store.save(" Road trip ").single()
-        MusicTuningStore(memory).write(MusicTuning(1, 4, 0, 4))
+        MusicTuningStore(memory).write(MusicTuning(completion = 1, repeat = 0, selection = 4))
         store.discovery = MixDiscovery.STANDARD
         MixPresetStore(memory).apply(saved)
         assertEquals(3, memory.read("local.ratedTrackShare")!!.toInt())
         assertEquals(14, ReplayWindow(memory).days)
         assertEquals(MixDiscovery.UNPLAYED, store.discovery)
-        assertEquals(MusicTuning(1, 4, 0, 0), MusicTuningStore(memory).read())
+        assertEquals(MusicTuning(completion = 1, repeat = 0, selection = 0), MusicTuningStore(memory).read())
         assertFalse(AutomaticPlexRatings(memory).enabled)
         assertEquals(saved.id, store.save("road trip").single().id)
         store.remove(saved.id); assertTrue(store.read().isEmpty())

@@ -22,6 +22,7 @@ class LibraryShuffleTest {
         var beforeRead: suspend () -> Unit = {}
         var unavailable = emptySet<Int>()
         var recent = emptySet<Int>()
+        var low = emptySet<Int>()
         override suspend fun request(url: String, method: String, headers: Map<String, String>, form: Map<String, String>): String {
             assertEquals("GET", method)
             val request = url.toHttpUrl()
@@ -29,13 +30,14 @@ class LibraryShuffleTest {
             assertEquals("10", request.queryParameter("type"))
             assertEquals("titleSort:asc", request.queryParameter("sort"))
             assertNull(request.queryParameter("userRating"))
+            assertFalse("userRating" in request.queryParameter("excludeFields").orEmpty().split(","))
             val start = request.queryParameter("X-Plex-Container-Start")!!.toInt()
             val count = request.queryParameter("X-Plex-Container-Size")!!.toInt()
             assertTrue(count in 1..100 || (count == 1000 && request.queryParameter("excludeFields") != null))
             offsets.add(start)
             beforeRead()
             val rows = (start until minOf(size, start + count)).joinToString(",") { i ->
-                val rating = when (i % 3) {
+                val rating = if (i in low) ""","userRating":0.9""" else when (i % 3) {
                     0 -> ""","userRating":1"""
                     1 -> ""","userRating":10"""
                     else -> ""
@@ -128,6 +130,30 @@ class LibraryShuffleTest {
         assertNull(memory.read(ShuffleDeck.KEY))
     }
 
+    @Test fun changingTheRatingCutoffDuringARefillRechecksTheSamePermutation() = runBlocking {
+        val memory = Memory()
+        ReplayWindow(memory).days = 0
+        val arrived = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val http = Library(500).apply { beforeRead = { arrived.complete(Unit); release.await() } }
+        val deck = ShuffleDeck(http.size, 12345)
+        memory.write(mapOf(ShuffleDeck.KEY to deck.encode()))
+        val queue = LocalHarmonicastCore(source, memory, LocalPlexClient(memory, http)).queue
+        queue.resetAutomaticTail(MixDiscovery.SHUFFLE)
+        val pending = async { queue.enableAutomaticPlayback() }
+        arrived.await()
+        MinimumRating(20).save(memory)
+        release.complete(Unit)
+        pending.await()
+        val expected = deck.positions().filter { it % 3 != 0 }.take(5)
+        assertEquals(expected.map { "plex:machine:$it" }, queue.songs().map { it.id })
+        val report = checkNotNull(ShuffleReport.read(memory))
+        assertEquals(20, report.minimumStep)
+        assertEquals(5, report.added)
+        assertEquals(deck.positions().indexOf(expected.last()) + 1, report.checked)
+        assertEquals(report.checked - 5, report.belowMinimum)
+    }
+
     @Test fun aLateRequestCannotMakeTheDeckAdvancePastSongsThatDidNotFit() = runBlocking {
         val memory = Memory()
         ReplayWindow(memory).days = 0
@@ -190,6 +216,29 @@ class LibraryShuffleTest {
             ShuffleTally(0, 0, null, waiting, emptyMap()))
         assertEquals(only, batch.songs.single().id)
         assertEquals(1, http.offsets.size)
+    }
+
+    @Test fun sparseShuffleAndReadOnlyScanAgreeOnTheLastTwoEligibleTracks() = runBlocking {
+        val http = Library(2503)
+        val deck = ShuffleDeck(http.size, 359)
+        val last = deck.positions().takeLast(2)
+        http.low = (0 until http.size).toSet() - last.toSet()
+        val storage = Memory()
+        val client = LocalPlexClient(storage, http)
+        val tally = ShuffleTally(1, 0, null, emptyList(), emptyMap())
+        val batch = client.shuffleLibrary(source, deck.encode(), 2, tally)
+        assertEquals(last.map { "plex:machine:$it" }, batch.songs.map { it.id })
+        val report = tally.report(batch.examined, 2)
+        assertEquals(http.size - 2, report.belowMinimum)
+        assertEquals(2, report.eligible)
+        assertEquals(37, http.offsets.size)
+        storage.write(mapOf(ShuffleReport.KEY to report.encode()))
+        assertEquals(report, ShuffleReport.read(storage))
+        val scan = client.scanForShuffle(source, ShuffleTally(1, 0, null, emptyList(), emptyMap())) { _, _ -> }
+        assertEquals(report.copy(added = null), scan)
+        val all = client.scanForShuffle(source, ShuffleTally(1, 0, null, emptyList(), emptyMap(), MinimumRating.OFF)) { _, _ -> }
+        assertEquals(http.size, all.eligible)
+        assertEquals(0, all.belowMinimum)
     }
 
     @Test fun sparseLibraryFindsTheVeryLastEligibleTrackAndReturnsFullMetadata() = runBlocking {

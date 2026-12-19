@@ -92,7 +92,8 @@ internal class MissingPlaylistOrder : IllegalStateException("Saved playlist orde
 internal data class SmartBatch(val songs: List<Song>, val cursor: Int, val finished: Boolean)
 
 internal suspend fun LocalPlexClient.smartBatch(source: PersonalPlexSource, store: SmartOrderStore,
-    order: String, offset: Int, count: Int, smart: Boolean = true): SmartBatch = withContext(Dispatchers.IO) {
+    order: String, offset: Int, count: Int, origin: SongOrigin?, minimum: MinimumRating,
+    requestedId: String? = null): SmartBatch = withContext(Dispatchers.IO) {
     var position = offset
     val songs = mutableListOf<Song>()
     while (position < count && songs.isEmpty()) {
@@ -114,9 +115,12 @@ internal suspend fun LocalPlexClient.smartBatch(source: PersonalPlexSource, stor
             .filter { it.optString("librarySectionID", response.optString("librarySectionID")) == source.libraryKey }
             .associateBy { it.optLong("ratingKey") }
         // The server can return these in a different order or omit a deleted track.
-        for (key in keys) {
+        for ((index, key) in keys.withIndex()) {
             val song = byKey[key]?.let { mapSong(source, it) } ?: continue
-            if (song.streamUri != null) songs += song.copy(isManual = true, isPlaylistTrack = true, origin = if (smart) SongOrigin.SMART_PLAYLIST else null)
+            if (song.streamUri == null) continue
+            val requested = position == 0 && index == 0 && song.id == requestedId
+            if (origin != null && !requested && !minimum.accepts(song.rating)) continue
+            songs += song.copy(isManual = true, isPlaylistTrack = true, origin = if (requested) null else origin)
         }
         position += keys.size
     }
@@ -139,7 +143,7 @@ internal const val ID_PROJECTION = "&excludeElements=Media,Image,Genre,Mood,Coll
     "&excludeFields=addedAt,art,duration,grandparentArt,grandparentGuid,grandparentKey,grandparentRatingKey," +
     "grandparentThumb,grandparentTitle,guid,index,key,musicAnalysisVersion,parentGuid,parentIndex,parentKey," +
     "parentRatingKey,parentStudio,parentThumb,parentTitle,parentYear,ratingCount,summary,thumb,title,updatedAt," +
-    "viewCount,lastViewedAt,lastRatedAt,skipCount,lastSkippedAt,originalTitle,year,userRating,mediaCount,mediaCountOptimized"
+    "viewCount,lastViewedAt,lastRatedAt,skipCount,lastSkippedAt,originalTitle,year,mediaCount,mediaCountOptimized"
 
 private data class SmartRows(val records: List<JSONObject>, val total: Int, val next: Int?)
 
@@ -173,7 +177,7 @@ internal suspend fun LocalPlexClient.smartPage(source: PersonalPlexSource, rules
 /** Sort once by the chosen stable library order. Shuffle locally after all pages
  * have arrived. Paging a random Plex sort can repeat or omit entire groups. */
 internal suspend fun LocalPlexClient.smartKeys(source: PersonalPlexSource, rules: SmartRules, shuffle: Boolean,
-    progress: (Int, Int) -> Unit): List<Long> {
+    minimum: MinimumRating = MinimumRating(), requestedId: String? = null, progress: (Int, Int) -> Unit): List<Long> {
     var offset = 0
     var count: Int? = null
     val keys = linkedSetOf<Long>()
@@ -182,7 +186,10 @@ internal suspend fun LocalPlexClient.smartKeys(source: PersonalPlexSource, rules
         val page = withContext(Dispatchers.IO) { filtered(source, rules, offset, idsOnly = true) }
         check(count == null || page.total == count) { "The library changed. Run the playlist again." }
         count = page.total
-        page.records.mapNotNullTo(keys) { row -> row.optString("ratingKey").toLongOrNull()?.takeIf { it > 0 } }
+        page.records.mapNotNullTo(keys) { row ->
+            val key = row.optString("ratingKey").toLongOrNull()?.takeIf { it > 0 } ?: return@mapNotNullTo null
+            key.takeIf { minimum.accepts(row.trackRating()) || requestedId == "plex:${encode(source.machineIdentifier)}:$key" }
+        }
         progress(page.next ?: page.total, page.total)
         offset = page.next ?: break
     }

@@ -9,7 +9,7 @@ internal fun decodeSongs(array: JSONArray): List<Song> = List(array.length()) { 
 internal fun decodeSong(item: JSONObject) = Song(
     item.optString("id"), item.optString("title"), item.optString("artist"), item.optString("album"),
     item.optInt("duration"), item.optString("coverArt"),
-    if (item.has("rating") && !item.isNull("rating")) item.optDouble("rating").coerceIn(0.0, 10.0) else null,
+    item.trackRating("rating"),
     item.optString("addedByEmail"), item.optBoolean("isManual", true), item.optBoolean("isRadio", false),
     if (item.has("year") && !item.isNull("year")) item.optInt("year").takeIf { it > 0 } else null,
     item.optString("streamUri").takeIf { it.isNotBlank() },

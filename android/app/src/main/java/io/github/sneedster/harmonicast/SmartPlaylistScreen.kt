@@ -30,12 +30,6 @@ private val ruleSaver = Saver<SmartRules, String>(
     restore = { runCatching { SmartRules.read(JSONObject(it), validate = false) }.getOrNull() },
 )
 
-private val starters = listOf(
-    "New and unplayed" to SmartRules(plays = SmartPlayCount.NEVER, added = SmartDate.QUARTER, order = SmartSort.NEWEST),
-    "Favorites I’ve missed" to SmartRules(minRating = 8, heard = SmartDate.QUARTER, before = true, order = SmartSort.RATING),
-    "The ’90s" to SmartRules(fromYear = "1990", throughYear = "1999", order = SmartSort.ARTIST),
-)
-
 internal fun SmartRules.summary(): String {
     val parts = listOfNotNull(
         artist.trim().takeIf { it.isNotBlank() }, album.trim().takeIf { it.isNotBlank() },
@@ -129,8 +123,8 @@ private enum class SmartScreen { LIST, FILTERS, MATCHES }
                 }
             }
             item { Text("Starting points", style = MaterialTheme.typography.titleMedium) }
-            items(starters) { (name, initial) ->
-                ChoiceRow(name, initial.summary(), true, { open(name, initial) }) {
+            items(smartPlaylistStarters, key = { it.id }) { starter ->
+                ChoiceRow(starter.name, starter.rules.summary(), true, { open(starter.name, starter.rules) }) {
                     Icon(Icons.Default.FilterList, null, tint = MaterialTheme.colorScheme.primary)
                 }
             }
@@ -218,6 +212,9 @@ private enum class SmartScreen { LIST, FILTERS, MATCHES }
                     Spacer(Modifier.width(6.dp))
                     Text("Shuffle all")
                 }
+            }
+            if (vm.minimumRating != MinimumRating.OFF) {
+                SettingsDescription("Play all and Shuffle all use your ${vm.minimumRating.label} minimum. Tap any song to start there.")
             }
             if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.primary)
             results.total?.let { Text("${formatCount(it)} ${if (it == 1) "match" else "matches"} · ${rules.order.label}", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleSmall) }

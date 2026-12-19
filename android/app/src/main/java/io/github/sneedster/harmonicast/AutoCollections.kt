@@ -8,7 +8,8 @@ import java.net.URLDecoder
  * The library validates the source, membership and selected row again.
  */
 internal enum class AutoCollection(val key: String, val label: String) {
-    ALBUM("album", "album"), PLAYLIST("playlist", "playlist"), SMART("smart", "matches");
+    ALBUM("album", "album"), PLAYLIST("playlist", "playlist"), PLEX_SMART("plex-smart", "playlist"),
+    SMART("smart", "matches");
 
     fun play(id: String, shuffle: Boolean = false) =
         "harmonicast:${if (shuffle) "shuffle" else "play"}-$key:${encode(id)}"
@@ -55,8 +56,8 @@ internal data class AutoSelection(val kind: AutoCollection, val id: String, val 
                 if (selected.isNotEmpty()) active.queue.startSelection(selected)
                 selected.size
             }
-            AutoCollection.PLAYLIST -> active.queue.loadPlaylist(id,
-                if (shuffle) PlaylistAction.SHUFFLE else PlaylistAction.PLAY, start)
+            AutoCollection.PLAYLIST, AutoCollection.PLEX_SMART -> active.queue.loadPlaylist(id,
+                if (shuffle) PlaylistAction.SHUFFLE else PlaylistAction.PLAY, start, smart = kind == AutoCollection.PLEX_SMART)
             AutoCollection.SMART -> {
                 val list = requireNotNull(saved().firstOrNull { it.id == id }) { "Playlist no longer available" }
                 active.queue.startSmart(list.rules, shuffle)

@@ -56,6 +56,18 @@ class OfflineStore(private val context: Context) {
         val file = audio(source, id)
         if (file.isFile && file.length() > 0) indexed(source, id) else null
     }
+
+    /** A vote can arrive long after a song was saved for offline playback. */
+    internal fun updateRating(source: PersonalPlexSource, id: String, rating: Double) = synchronized(lock) {
+        for (file in listOf(index(source), cacheIndex(source))) {
+            val snapshot = readIndex(file)
+            val song = snapshot.byId[id] ?: continue
+            if (song.rating == rating) continue
+            val updated = snapshot.entries.map { if (it.id == id) it.copy(rating = rating) else it }
+            if (file == index(source)) writeIndex(source, updated) else writeCache(source, updated)
+        }
+    }
+
     fun uri(source: PersonalPlexSource, id: String): String? = synchronized(lock) {
         val file = audio(source, id)
         if (file.isFile && file.length() > 0 && indexed(source, id) != null) Uri.fromFile(file).toString() else null

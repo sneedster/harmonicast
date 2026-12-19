@@ -10,18 +10,21 @@ import org.json.JSONObject
 data class ShuffleReport(
     val at: Long, val days: Int, val checked: Int, val current: Int, val queued: Int,
     val local: Int, val plex: Int, val unavailable: Int, val duplicate: Int, val added: Int? = null,
+    val belowMinimum: Int = 0, val minimumStep: Int = MinimumRating().step,
 ) {
-    val eligible = checked - current - queued - local - plex - unavailable - duplicate
+    val eligible = checked - current - queued - local - plex - unavailable - duplicate - belowMinimum
 
     init {
         require(at >= 0 && days in ReplayWindow.DAY_OPTIONS)
-        require(listOf(current, queued, local, plex, unavailable, duplicate).all { it in 0..checked })
+        require(minimumStep in MinimumRating.LABELS.indices)
+        require(listOf(current, queued, local, plex, unavailable, duplicate, belowMinimum).all { it in 0..checked })
         require(checked in 0..(ShuffleDeck.MAX_SIZE * 2) && eligible in 0..checked && (added == null || added in 0..eligible))
     }
 
     internal fun encode(): String = JSONObject().put("at", at).put("days", days).put("checked", checked)
         .put("current", current).put("queued", queued).put("local", local).put("plex", plex)
-        .put("unavailable", unavailable).put("duplicate", duplicate).put("added", added).toString()
+        .put("unavailable", unavailable).put("duplicate", duplicate).put("added", added)
+        .put("belowMinimum", belowMinimum).put("minimumStep", minimumStep).toString()
 
     companion object {
         internal const val KEY = "local.lastShuffleBatch"
@@ -29,7 +32,8 @@ data class ShuffleReport(
             val row = JSONObject(storage.read(KEY) ?: return null)
             ShuffleReport(row.getLong("at"), row.getInt("days"), row.getInt("checked"), row.getInt("current"),
                 row.getInt("queued"), row.getInt("local"), row.getInt("plex"), row.getInt("unavailable"),
-                row.getInt("duplicate"), if (row.isNull("added")) null else row.getInt("added"))
+                row.getInt("duplicate"), if (row.isNull("added")) null else row.getInt("added"),
+                row.optInt("belowMinimum"), row.optInt("minimumStep"))
         }.getOrNull()
     }
 }
@@ -40,6 +44,7 @@ internal class ShuffleTally(
     private val playingId: String?,
     waiting: List<Song>,
     private val localPlays: Map<String, Long>,
+    private val minimum: MinimumRating = MinimumRating(),
 ) {
     private val queuedIds = waiting.mapTo(mutableSetOf()) { it.id }
     private val seen = HashSet<String>()
@@ -51,15 +56,17 @@ internal class ShuffleTally(
     private var plex = 0
     private var duplicate = 0
     private var unavailable = 0
+    private var belowMinimum = 0
 
     /** Sparse lookups can reject an ID from the projected row. A possible
      * winner is checked once more with full metadata before it is counted. */
-    fun exclude(id: String?, lastPlayedAtMillis: Long?): Boolean {
+    fun exclude(id: String?, lastPlayedAtMillis: Long?, rating: Double?): Boolean {
         when {
             id == null -> unavailable++
             id in seen -> duplicate++
             id == playingId -> current++
             id in queuedIds -> queued++
+            !minimum.accepts(rating) -> belowMinimum++
             cutoff != null && (localPlays[id] ?: 0L) > cutoff -> local++
             cutoff != null && (lastPlayedAtMillis ?: 0L) > cutoff -> plex++
             else -> return false
@@ -71,7 +78,7 @@ internal class ShuffleTally(
 
     fun accept(song: Song?): Boolean {
         val id = song?.takeIf { it.streamUri != null }?.id
-        if (exclude(id, song?.lastPlayedAtMillis)) return false
+        if (exclude(id, song?.lastPlayedAtMillis, song?.rating)) return false
         checked++
         seen.add(checkNotNull(id))
         return true
@@ -81,17 +88,18 @@ internal class ShuffleTally(
         // During ordinary picks the Plex client drops malformed rows before
         // invoking the eligibility callback. They are still positions visited.
         require(examined >= checked)
-        return ShuffleReport(at, days, examined, current, queued, local, plex, unavailable + examined - checked, duplicate, added)
+        return ShuffleReport(at, days, examined, current, queued, local, plex, unavailable + examined - checked, duplicate, added,
+            belowMinimum, minimum.step)
     }
 }
 
-// Keep title, ratingKey, lastViewedAt and Media/Part.key. These are the same
+// Keep title, ratingKey, userRating, lastViewedAt and Media/Part.key. These are the same
 // fields the real selector needs for a playable song and repeat protection.
 private const val SHUFFLE_FIELDS = "&excludeElements=Image,Stream,Location,Loudness,Genre,Mood,Collection,Guid,Role,Label,Style" +
     "&excludeFields=addedAt,art,duration,grandparentArt,grandparentGuid,grandparentKey,grandparentRatingKey," +
     "grandparentThumb,grandparentTitle,guid,index,musicAnalysisVersion,parentGuid,parentIndex,parentKey," +
     "parentRatingKey,parentStudio,parentThumb,parentTitle,parentYear,ratingCount,summary,thumb,updatedAt," +
-    "viewCount,lastRatedAt,skipCount,lastSkippedAt,originalTitle,year,userRating,mediaCount,mediaCountOptimized," +
+    "viewCount,lastRatedAt,skipCount,lastSkippedAt,originalTitle,year,mediaCount,mediaCountOptimized," +
     "audioChannels,audioCodec,audioProfile,bitrate,container,has64bitOffsets,hasThumbnail,file,optimizedForStreaming," +
     "protocol,hasVoiceActivity,id"
 

@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -83,7 +84,7 @@ class TransitionPlaybackTest {
         var current = Deck().apply { play = true; position = 171_000L; items.add(item(song(1))) }
         val others = mutableListOf<Deck>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        private val storage = object : ProfileStorage {
+        val storage = object : ProfileStorage {
             private val data = mutableMapOf<String, String>()
             override fun read(key: String) = synchronized(data) { data[key] }
             override fun write(values: Map<String, String>) = synchronized(data) { data.putAll(values) }
@@ -168,6 +169,32 @@ class TransitionPlaybackTest {
             until { current.items.size == 2 }
             assertTrue(others.isEmpty())
             assertEquals(JoinReason.ALBUM, engine.finish(current.items.last())!!.join.reason)
+        }
+    }
+
+    @Test fun raisingTheMinimumReplacesAPreloadedPickInGaplessAndSmartModes() {
+        for (mode in listOf(TransitionMode.GAPLESS, TransitionMode.SMART)) withFixture(mode) {
+            val next = song(2).copy(rating = 1.5, origin = SongOrigin.SMART_PLAYLIST)
+            val allowed = song(3).copy(rating = null, origin = SongOrigin.SMART_PLAYLIST)
+            runBlocking { core.queue.startSelection(listOf(next, allowed)) }
+            engine.trackChanged()
+            until { if (mode == TransitionMode.GAPLESS) current.items.size == 2 else others.isNotEmpty() }
+            val subscription = core.observe({ event ->
+                if (event == CoreEvent.QUEUE_CHANGED) scope.launch { engine.queueChanged() }
+            }, {})
+            try {
+                MinimumRating(4).save(storage)
+                notifyAutomaticSelectionChanged()
+                until { runBlocking { core.queue.songs().firstOrNull()?.id == allowed.id } }
+                if (mode == TransitionMode.GAPLESS) {
+                    until { current.items.size == 2 && current.items.last().mediaId == allowed.id }
+                } else {
+                    until { others.size >= 2 && others.last().items.firstOrNull()?.mediaId == allowed.id }
+                    assertTrue(others.first().released)
+                }
+                assertEquals(song(1).id, current.items.first().mediaId)
+                assertNull(storage.read("local.playbackHistory"))
+            } finally { subscription.close() }
         }
     }
 

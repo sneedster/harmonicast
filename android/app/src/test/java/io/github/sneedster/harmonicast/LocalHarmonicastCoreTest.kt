@@ -136,10 +136,9 @@ class LocalHarmonicastCoreTest {
         assertTrue(calls.any { it.contains("/:/rate?") && it.contains("rating=5.1") })
         calls.clear()
         service.playback.recordEvent(song("1"), "skip", 0.0)
-        assertTrue(calls.any { it.contains("/:/rate?") && it.contains("rating=4.7") })
+        assertTrue(calls.isEmpty())
         setting.enabled = false
-        calls.clear()
-        service.playback.recordEvent(song("1"), "skip", 0.0)
+        service.playback.recordEvent(song("1"), "complete", 1.0)
         assertTrue(calls.isEmpty())
         assertFalse(AutomaticPlexRatings(storage).enabled)
         service.playback.publish(song("1"), true, false)
@@ -186,7 +185,7 @@ class LocalHarmonicastCoreTest {
         assertTrue(calls.any { it.contains("/:/rate?") && it.contains("rating=5.1") })
         calls.clear()
         core.playback.recordEvent(song("1"), "skip", 0.0)
-        assertTrue(calls.any { it.contains("/:/rate?") && it.contains("rating=4.7") })
+        assertTrue(calls.isEmpty())
         AutomaticPlexRatings(storage).enabled = false
         calls.clear()
         core.playback.recordEvent(song("1"), "complete", 1.0)
@@ -536,8 +535,8 @@ class LocalHarmonicastCoreTest {
         assertNotEquals(albumKey(tracks[0]), albumKey(tracks[2].copy(albumArtist = "Someone else")))
         // A strict pool with only one album repeats it instead of returning short.
         val single = listOf(
-            song("only-1").copy(album = "Only", albumArtist = "One"),
-            song("only-2").copy(album = "Only", albumArtist = "One"),
+            song("only-1").copy(album = "Only", albumArtist = "One", rating = 8.0),
+            song("only-2").copy(album = "Only", albumArtist = "One", rating = 8.0),
         )
         assertEquals(2, chooseJukeboxTracks(PlexJukeboxPools(single, emptyList(), single), 2, 10, 0) { 0.0 }.songs.size)
         // Tracks saved before Plex album metadata keep their own identity.
@@ -594,10 +593,11 @@ class LocalHarmonicastCoreTest {
         assertEquals(400, batches)
     }
 
-    @Test fun playbackRatingMatchesExistingCompletionAndSkipRules() {
-        assertEquals(5.1, adjustPersonalRating(null, "complete", 1.0, 0), 0.0)
-        assertEquals(4.7, adjustPersonalRating(5.0, "skip", 0.0, 0), 0.0)
-        assertEquals(5.0, adjustPersonalRating(5.0, "skip", 0.95, 0), 0.0)
+    @Test fun explicitVotesMoveOnePointAndRespectPlexBounds() {
+        assertEquals(4.0, ratingAfterVote(null, up = false), 0.0)
+        assertEquals(4.2, ratingAfterVote(5.2, up = false), 0.0)
+        assertEquals(0.0, ratingAfterVote(0.2, up = false), 0.0)
+        assertEquals(10.0, ratingAfterVote(9.8, up = true), 0.0)
     }
 
     @Test fun downRatingOnlyAutoSkipsAutomaticTracks() {

@@ -112,6 +112,17 @@ data class SmartRules(
 
 internal data class SavedPlaylist(val id: String, val name: String, val rules: SmartRules)
 
+/** The phone, TV and Android Auto share these rules. Stable IDs let car
+ * clients start a selection after a restart without serializing the filters. */
+internal val smartPlaylistStarters = listOf(
+    SavedPlaylist("starter-new", "New and unplayed",
+        SmartRules(plays = SmartPlayCount.NEVER, added = SmartDate.QUARTER, order = SmartSort.NEWEST)),
+    SavedPlaylist("starter-favorites", "Favorites I’ve missed",
+        SmartRules(minRating = 8, heard = SmartDate.QUARTER, before = true, order = SmartSort.RATING)),
+    SavedPlaylist("starter-90s", "The ’90s",
+        SmartRules(fromYear = "1990", throughYear = "1999", order = SmartSort.ARTIST)),
+)
+
 /** Local saved filters. No server tokens, artwork, song cache or snapshot of the results. */
 internal class SmartPlaylistStore(private val storage: ProfileStorage, private val source: PersonalPlexSource) {
     private val scope = "${encode(source.machineIdentifier)}:${source.libraryKey}"

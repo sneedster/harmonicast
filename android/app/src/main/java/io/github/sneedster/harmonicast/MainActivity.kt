@@ -121,6 +121,7 @@ class HarmonicastViewModel : ViewModel() {
     var isHost by mutableStateOf(false); var isActivePlayer by mutableStateOf(false)
     internal var musicTuning by mutableStateOf(MusicTuning()); private set
     var automaticPlexRatings by mutableStateOf(false); private set
+    internal var minimumRating by mutableStateOf(MinimumRating()); private set
     var replayWindowDays by mutableIntStateOf(7); private set
     var trackRadioDistance by mutableDoubleStateOf(0.25); private set
     var automaticMixStatus by mutableStateOf(""); private set
@@ -178,6 +179,7 @@ class HarmonicastViewModel : ViewModel() {
         keepScreenOnWhileCharging = context.getSharedPreferences("harmonicast", Context.MODE_PRIVATE)
             .getBoolean("ui.keepScreenOnWhileCharging", false)
         transitionSettings = TransitionSettings.read(api.storage)
+        minimumRating = MinimumRating.read(api.storage)
         replayWindowDays = ReplayWindow(api.storage).days
         trackRadioDistance = TrackRadioSettings(api.storage).distance
         musicTuning = MusicTuningStore(api.storage).read()
@@ -458,6 +460,7 @@ class HarmonicastViewModel : ViewModel() {
                     val state = core.playback.snapshot()
                     nowPlaying = state.nowPlaying
                     playbackPosition = state.positionSeconds.toFloat().coerceAtLeast(0f)
+                    minimumRating = MinimumRating.read(api.storage)
                     replayWindowDays = ReplayWindow(api.storage).days
                     trackRadioDistance = TrackRadioSettings(api.storage).distance
                     automaticMixStatus = api.storage.read(ReplayWindow.STATUS_KEY).orEmpty()
@@ -684,9 +687,14 @@ class HarmonicastViewModel : ViewModel() {
 
     fun loadAlbum(entry: LibraryEntry, action: PlaylistAction, loaded: List<Song>? = null) = prepareCollection(entry.title) { active ->
         val all = loaded ?: active.library.albumTracks(entry.id)
-        val tracks = all.albumSelection(entry.id, action == PlaylistAction.SHUFFLE)
+        val shuffle = action == PlaylistAction.SHUFFLE
+        val playable = all.albumSelection(entry.id, shuffle)
+        val tracks = if (shuffle) playable.filter { minimumRating.accepts(it.rating) } else playable
         if (active !== core || !isActivePlayer || nearbyRoomState.connected) return@prepareCollection
-        if (tracks.isEmpty()) { error = "This album has no playable tracks"; return@prepareCollection }
+        if (tracks.isEmpty()) {
+            error = if (playable.isEmpty()) "This album has no playable tracks" else ReplayWindow.EMPTY_MESSAGE
+            return@prepareCollection
+        }
         when (action) {
             PlaylistAction.PLAY, PlaylistAction.SHUFFLE -> {
                 active.queue.startSelection(tracks)
@@ -695,7 +703,8 @@ class HarmonicastViewModel : ViewModel() {
             PlaylistAction.NEXT -> active.queue.addPlaylist(tracks, next = true)
             PlaylistAction.QUEUE -> active.queue.addPlaylist(tracks)
         }
-        showTemporaryNotice("${entry.title} · ${tracks.size} tracks" + if (all.size > tracks.size) " · ${all.size - tracks.size} unavailable skipped" else "")
+        showTemporaryNotice("${entry.title} · ${tracks.size} tracks" +
+            if (all.size > tracks.size) " · ${all.size - tracks.size} skipped" else "")
         refresh()
     }
 
@@ -716,13 +725,17 @@ class HarmonicastViewModel : ViewModel() {
     }
 
     fun loadPlaylist(playlist: PlexPlaylist, action: PlaylistAction, start: PlaylistStart? = null) = prepareCollection(playlist.title) { active ->
-        val count = active.queue.loadPlaylist(playlist.id, action, start) { loaded, total ->
+        val count = active.queue.loadPlaylist(playlist.id, action, start, smart = playlist.smart) { loaded, total ->
             check(active === core && isActivePlayer && !nearbyRoomState.connected) { "Player changed" }
             collectionProgress = if (loaded < total) "${playlist.title} · $loaded of $total"
                 else "Loading the first tracks…"
         }
         if (active !== core || !isActivePlayer) return@prepareCollection
-        if (count == 0) { error = "${playlist.title} has no playable tracks"; return@prepareCollection }
+        if (count == 0) {
+            error = if ((playlist.smart || action == PlaylistAction.SHUFFLE) && minimumRating != MinimumRating.OFF)
+                ReplayWindow.EMPTY_MESSAGE else "${playlist.title} has no playable tracks"
+            return@prepareCollection
+        }
         if (action == PlaylistAction.PLAY || action == PlaylistAction.SHUFFLE) startQueuedCollection()
         showTemporaryNotice("${playlist.title} · $count tracks")
         refresh()
@@ -812,6 +825,17 @@ class HarmonicastViewModel : ViewModel() {
             TrackRadioSettings(api.storage).distance = distance
             trackRadioDistance = TrackRadioSettings(api.storage).distance
         } catch (e: Exception) { error = e.message ?: "Could not save Artist Radio sound match range" }
+    }
+
+    internal fun saveMinimumRating(step: Int) {
+        if (!isPersonalMode || !isHost) return
+        try {
+            val minimum = MinimumRating(step)
+            minimum.save(api.storage)
+            minimumRating = minimum
+            automaticMixStatus = ""
+            notifyAutomaticSelectionChanged()
+        } catch (e: Exception) { error = e.message ?: "Could not save minimum rating" }
     }
 
     fun saveReplayWindow(days: Int) {
@@ -961,13 +985,15 @@ class HarmonicastViewModel : ViewModel() {
         }
     }
 
-    internal fun playOffline(songs: List<Song>) {
+    internal fun playOffline(songs: List<Song>, shuffle: Boolean = false) {
         if (!isActivePlayer || songs.isEmpty()) return
         cancelCollectionLoad()
         val active = core
         coreAction {
             if (active !== core) return@coreAction
-            active.queue.replace(songs.map { it.copy(isManual = true, isPlaylistTrack = true, origin = SongOrigin.DOWNLOADS) }, offline = true)
+            val tracks = if (shuffle) songs.shuffled() else songs
+            val origin = if (shuffle) SongOrigin.DOWNLOAD_SHUFFLE else SongOrigin.DOWNLOADS
+            active.queue.replace(tracks.map { it.copy(isManual = true, isRadio = false, isPlaylistTrack = true, origin = origin) }, offline = true)
             if (active === core) { startQueuedCollection(); refresh() }
         }
     }

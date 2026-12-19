@@ -14,8 +14,10 @@ import org.json.JSONObject
  */
 internal data class PlaylistPageCursor(
     val order: String, val cursor: Int, val count: Int, val before: Int, val smart: Boolean,
-    val beforeRequests: Boolean = false,
+    val beforeRequests: Boolean = false, val shuffled: Boolean = false,
 ) {
+    val origin get() = playlistOrigin(smart, shuffled)
+
     init {
         require(order.isNotBlank() && order != SmartOrderStore.END)
         require(count in 1..ShuffleDeck.MAX_SIZE && cursor in 0 until count && before >= 0)
@@ -23,7 +25,16 @@ internal data class PlaylistPageCursor(
 
     fun json() = JSONObject().put("order", order).put("cursor", cursor)
         .put("count", count).put("before", before).put("smart", smart)
-        .apply { if (beforeRequests) put("beforeRequests", true) }
+        .apply {
+            if (beforeRequests) put("beforeRequests", true)
+            if (shuffled) put("shuffled", true)
+        }
+}
+
+internal fun playlistOrigin(smart: Boolean, shuffled: Boolean) = when {
+    smart -> SongOrigin.SMART_PLAYLIST
+    shuffled -> SongOrigin.PLAYLIST_SHUFFLE
+    else -> null
 }
 
 internal val Song.inCollection get() = isManual && !isIndividualRequest
@@ -95,7 +106,8 @@ internal data class PlaylistPages(
             val segments = List(data.length()) { i ->
                 val row = data.getJSONObject(i)
                 PlaylistPageCursor(row.getString("order"), row.getInt("cursor"),
-                    row.getInt("count"), row.getInt("before"), row.getBoolean("smart"), row.optBoolean("beforeRequests"))
+                    row.getInt("count"), row.getInt("before"), row.getBoolean("smart"), row.optBoolean("beforeRequests"),
+                    row.optBoolean("shuffled"))
             }
             require(segments.zipWithNext().all { (a, b) -> a.before <= b.before })
             return PlaylistPages(segments, root.getBoolean("finite"), root.optBoolean("incomplete"))
@@ -119,7 +131,8 @@ internal data class PlaylistPages(
 
 /** Get a compact, fixed order, keeping duplicate occurrences in regular playlists. */
 internal suspend fun LocalPlexClient.playlistOrder(source: PersonalPlexSource, id: String, shuffle: Boolean,
-    start: PlaylistStart? = null, progress: (Int, Int) -> Unit): List<Long> {
+    start: PlaylistStart? = null, minimum: MinimumRating = if (shuffle) MinimumRating() else MinimumRating.OFF,
+    progress: (Int, Int) -> Unit): List<Long> {
     val key = playlistKey(source, id)
     val keys = mutableListOf<Long>()
     val base = start?.position ?: 0
@@ -147,6 +160,8 @@ internal suspend fun LocalPlexClient.playlistOrder(source: PersonalPlexSource, i
                 val row = rows?.optJSONObject(i) ?: continue
                 if (row.optString("type") != "track" && row.optInt("type") != 10) continue
                 if (row.optString("librarySectionID", source.libraryKey) != source.libraryKey) continue
+                val requested = start != null && offset == base && i == 0
+                if (!requested && !minimum.accepts(row.trackRating())) continue
                 row.optString("ratingKey").toLongOrNull()?.takeIf { it > 0 }?.let(keys::add)
             }
             raw to size
