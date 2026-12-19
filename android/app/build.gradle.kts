@@ -22,9 +22,8 @@ android {
         applicationId = "io.github.sneedster.harmonicast"
         minSdk = 26
         targetSdk = 35
-        // Keep this preview distinct from the published APK when built locally.
-        versionCode = providers.gradleProperty("versionCode").orElse("98").get().toInt()
-        versionName = providers.gradleProperty("versionName").orElse("1.1.33-preview").get()
+        versionCode = providers.gradleProperty("versionCode").orElse("99").get().toInt()
+        versionName = providers.gradleProperty("versionName").orElse("1.1.33").get()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
