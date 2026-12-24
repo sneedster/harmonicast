@@ -22,8 +22,8 @@ android {
         applicationId = "io.github.sneedster.harmonicast"
         minSdk = 26
         targetSdk = 35
-        versionCode = providers.gradleProperty("versionCode").orElse("99").get().toInt()
-        versionName = providers.gradleProperty("versionName").orElse("1.1.33").get()
+        versionCode = providers.gradleProperty("versionCode").orElse("100").get().toInt()
+        versionName = providers.gradleProperty("versionName").orElse("1.1.34").get()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

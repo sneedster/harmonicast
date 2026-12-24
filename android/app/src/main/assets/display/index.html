@@ -227,7 +227,7 @@ nav{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid #fffff
   var clearSearch = document.querySelector('#clear-search');
   searchInput.addEventListener('input', function () { ++searchGeneration; clearSearch.hidden = !searchInput.value; results.replaceChildren(); });
   clearSearch.addEventListener('click', function () { searchInput.value = ''; searchInput.dispatchEvent(new Event('input')); searchInput.focus(); message.textContent = ''; });
-  const libraryBrowser = createRoomLibraryBrowser({api, results, showTracks:showResults, notify:text => { message.textContent=text; }, onSearchDone:(query,items)=>acquisitionSearchDone(query,items)});
+  const libraryBrowser = createRoomLibraryBrowser({api, results, showTracks:showResults, notify:text => { message.textContent=text; }, onSearchDone:acquisitionSearchDone});
   searchInput.addEventListener('input',()=>libraryBrowser.clear());
   document.querySelector('#search-form').addEventListener('submit', event => { event.preventDefault(); const query=searchInput.value.trim();if(query)libraryBrowser.search(query); });
   // Room-scoped acquisition. All service calls run on the Android host.
@@ -240,17 +240,17 @@ nav{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid #fffff
   acquisitionControls.parentElement.appendChild(acquisitionHistory);
   acquisitionPanel.addEventListener('cancel',event=>{event.preventDefault();++acquisitionGeneration;acquisitionPanel.close();acquisitionPanel.hidden=true;acquisitionOpen=false;});
   let acquisitionGeneration = 0, acquisitionLocation = null, acquisitionBack = [], acquisitionBusy = false;
-  let acquisitionQuery = '', acquisitionMissing = false, acquisitionOpen = false, acquisitionWasAllowed = false;
+  let acquisitionQuery = '', acquisitionOpen = false, acquisitionWasAllowed = false;
   function acqButton(label, action, parent) { const b = document.createElement('button'); b.type='button'; b.textContent=label; b.addEventListener('click',action); parent.appendChild(b); return b; }
   function acqText(text, parent) { const p=document.createElement('p'); p.textContent=text; parent.appendChild(p); }
-  async function acquisitionSearchDone(query, songs) {
+  async function acquisitionSearchDone(query) {
     const generation = ++acquisitionGeneration; acquisitionControls.replaceChildren(); acquisitionControls.hidden=true;
-    acquisitionPanel.hidden=true; acquisitionPanel.close(); acquisitionOpen=false; acquisitionQuery=query; acquisitionMissing=!songs.length;
+    acquisitionPanel.hidden=true; acquisitionPanel.close(); acquisitionOpen=false; acquisitionQuery=query;
     try {
       const entry = await api('/v1/acquisition/entry?q='+encodeURIComponent(query));
       if(generation!==acquisitionGeneration || document.querySelector('#search').value.trim()!==query || !entry.available)return;
-      acquisitionControls.hidden= !acquisitionMissing && !entry.artist;
-      if(acquisitionMissing) acqButton('Search connected music sources',()=>acqOpen(query,'search'),acquisitionControls);
+      acquisitionControls.hidden=false;
+      acqButton('Search connected music sources',()=>acqOpen(query,'search'),acquisitionControls);
       if(entry.artist) acqButton('Find songs by this artist',()=>acqOpen(query,'artist'),acquisitionControls);
     }catch(e){ /* Ordinary Plex results remain usable. */ }
   }
@@ -317,7 +317,7 @@ nav{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid #fffff
       for(const r of data.items.slice(-5))acqText((r.recording.title||'Track')+' — '+r.message,acquisitionHistory);
       const state=await api('/v1/status');
       const enabled=!!state.acquisitionAllowed&&!!state.acquisitionAvailable;
-      if(enabled&&!acquisitionWasAllowed&&!acquisitionOpen&&acquisitionQuery) acquisitionSearchDone(acquisitionQuery,acquisitionMissing?[]:[{}]);
+      if(enabled&&!acquisitionWasAllowed&&!acquisitionOpen&&acquisitionQuery) acquisitionSearchDone(acquisitionQuery);
       acquisitionWasAllowed=enabled;
       if(!enabled){acquisitionControls.hidden=true;if(acquisitionOpen){++acquisitionGeneration;acquisitionPanel.replaceChildren();acqText('Music acquisition is disabled or unavailable. Accepted requests continue.',acquisitionPanel);acqButton('Close',()=>{acquisitionPanel.hidden=true; acquisitionPanel.close();acquisitionOpen=false;},acquisitionPanel);}}
     }catch(e){acquisitionControls.hidden=true;}

@@ -117,7 +117,7 @@ internal data class CatalogLocation(val query: String, val mode: String = "searc
     }
     if (vm.plexAccess.canSubmitAcquisition && state.available && (vm.canWriteToPlex || grant?.available == true) && term.isNotBlank() && !vm.searchLoading) {
         Column(Modifier.padding(horizontal = 24.dp)) {
-            if (vm.songMatches.items.isEmpty() && !vm.songMatches.failed && !vm.songMatches.hasMore) OutlinedButton(onClick = { picker = "search" }, modifier = Modifier.tvFocusFeedback()) { Text("Search connected music sources") }
+            OutlinedButton(onClick = { picker = "search" }, modifier = Modifier.tvFocusFeedback()) { Text("Search connected music sources") }
             if (artist) OutlinedButton(onClick = { picker = "artist" }, modifier = Modifier.tvFocusFeedback()) { Text("Find songs by this artist") }
         }
     }
@@ -172,7 +172,7 @@ internal data class CatalogLocation(val query: String, val mode: String = "searc
         }
     }
     if (room.acquisitionAvailable && query.isNotBlank() && query.trim() == room.searchQuery) {
-        if (room.searchResults.isEmpty()) OutlinedButton(onClick = { mode = "search" }, modifier = Modifier.tvFocusFeedback()) { Text("Search connected music sources") }
+        OutlinedButton(onClick = { mode = "search" }, modifier = Modifier.tvFocusFeedback()) { Text("Search connected music sources") }
         if (artist) OutlinedButton(onClick = { mode = "artist" }, modifier = Modifier.tvFocusFeedback()) { Text("Find songs by this artist") }
     }
     mode?.let { selected -> AcquisitionPicker(query, selected, { mode = null },

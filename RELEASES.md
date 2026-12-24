@@ -1,5 +1,14 @@
 # Releases
 
+## v1.1.34 — Search beyond Plex
+
+[Download the signed release](https://github.com/sneedster/harmonicast/releases/tag/v1.1.34).
+Version code **100** updates v1.1.33 in place.
+
+- **Search connected music sources** now appears even when Plex finds matching tracks. You can look for a different recording or a missing song without changing your search.
+- The same option is available to nearby guests and on room web and display screens when the host allows music requests.
+- A connected music service is still required. Existing library results and the artist shortcut remain available.
+
 ## v1.1.33 — smart playback, ratings and Android Auto
 
 [Download the signed release](https://github.com/sneedster/harmonicast/releases/tag/v1.1.33).

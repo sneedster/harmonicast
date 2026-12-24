@@ -13,8 +13,8 @@ Shared-library users can host rooms, pair a playback device and rate tracks
 under their own account. Harmonicast only reports playback history to Plex for
 server owners. Automatic ratings require a separate opt-in.
 
-You can update from v1.1.32 or v1.1.33-preview in **Settings → About & updates → Check for updates**.
-Install [v1.1.33](https://github.com/sneedster/harmonicast/releases/tag/v1.1.33) over either version.
+Use **Settings → About & updates → Check for updates** to install
+[v1.1.34](https://github.com/sneedster/harmonicast/releases/tag/v1.1.34) over v1.1.33.
 
 ## Start listening
 
