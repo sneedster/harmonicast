@@ -14,7 +14,7 @@ under their own account. Harmonicast only reports playback history to Plex for
 server owners. Automatic ratings require a separate opt-in.
 
 Use **Settings → About & updates → Check for updates** to install
-[v1.1.34](https://github.com/sneedster/harmonicast/releases/tag/v1.1.34) over v1.1.33.
+[v1.1.35](https://github.com/sneedster/harmonicast/releases/tag/v1.1.35) over v1.1.34.
 
 ## Start listening
 

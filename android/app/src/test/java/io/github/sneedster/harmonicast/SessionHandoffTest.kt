@@ -438,7 +438,10 @@ class SessionHandoffTest {
         val old = player
         val browser = connect()
         val samples = ByteArray(44100 * 4 * 24) { (it * 31 + 3).toByte() }
-        val (one, two, three) = (1..3).map { wave(it, samples).copy(albumSequenceId = null) }
+        val (one, two, three) = (1..3).map {
+            wave(it, samples).copy(albumSequenceId = null, artist = "Artist $it", albumArtist = "Artist $it", album = "Album $it",
+                coverArt = "cover-$it", artworkUri = "/library/metadata/$it/thumb/1")
+        }
         val sinks = java.util.concurrent.CopyOnWriteArrayList<PacedTrack>()
         val listener = ShadowAudioTrack.OnAudioDataWrittenListener { sink, _, _ -> sinks.addIfAbsent(sink as PacedTrack) }
         val transitions = type.getDeclaredMethod("getTransitions").apply { isAccessible = true }.invoke(service)
@@ -456,15 +459,38 @@ class SessionHandoffTest {
             val incoming = secondary.get(transitions) as ExoPlayer
             assertEquals(0f, incoming.volume, .0001f)
             assertFalse(incoming.playWhenReady)
+            assertEquals(one.id, runBlocking { core.playback.snapshot().nowPlaying.song?.id })
             assertNull(browser.currentMediaItem?.localConfiguration)
             // The first track started at 12 seconds. Move into the planned
             // 4.4-second blend, then advance the two output clocks separately.
             sinks.first().maxFrames = 77 * 4410
             waitFor { incoming.isPlaying }
+            assertEquals(one.id, browser.currentMediaItem?.mediaId)
+            assertEquals(listOf(two, three), runBlocking { core.queue.songs() })
+            // Hold the outro open. The new artwork must follow the start of
+            // the audible intro, without waiting for either the midpoint or end.
+            sinks.first().maxFrames = 86 * 4410
+            sinks.last().maxFrames = 9 * 4410
+            waitFor {
+                browser.currentMediaItem?.mediaId == two.id &&
+                    runBlocking { core.playback.snapshot().nowPlaying.song?.id == two.id }
+            }
+            val now = runBlocking { core.playback.snapshot() }
+            assertEquals(two.title, browser.mediaMetadata.title)
+            assertEquals(two.artist, browser.mediaMetadata.artist)
+            assertEquals(two.album, browser.mediaMetadata.albumTitle)
+            assertEquals(MediaArtworkProvider.uri(context, core.library.artworkUrl(two)), browser.mediaMetadata.artworkUri)
+            assertNull(browser.currentMediaItem?.localConfiguration)
+            assertEquals(two.coverArt, now.nowPlaying.song?.coverArt)
+            assertEquals(two.artworkUri, now.nowPlaying.song?.artworkUri)
+            assertTrue(now.positionSeconds in 0.0..1.5)
+            assertTrue(old.isPlaying && old.volume > 0.9f)
+            assertTrue(incoming.isPlaying && incoming.volume > 0f)
             sinks.first().maxFrames = 98 * 4410
             sinks.last().maxFrames = 21 * 4410
             waitFor { old.volume in 0.1f..0.95f && incoming.volume in 0.1f..0.95f }
-            assertEquals(listOf(two, three), runBlocking { core.queue.songs() })
+            assertEquals(listOf(three), runBlocking { core.queue.songs() })
+            assertTrue(ListeningHistory(storage).read(System.currentTimeMillis()).events.isEmpty())
             if (skip) {
                 browser.pause()
                 waitFor { !old.playWhenReady && !incoming.playWhenReady }
@@ -479,7 +505,8 @@ class SessionHandoffTest {
                 sinks.last().maxFrames = 43 * 4410
                 sinks.first().maxFrames = Int.MAX_VALUE
             }
-            waitFor { player === incoming && browser.currentMediaItem?.mediaId == two.id }
+            waitFor { player === incoming && browser.currentMediaItem?.mediaId == two.id &&
+                HarmonicastMediaService.currentJoin.value?.songId == two.id }
             val join = checkNotNull(HarmonicastMediaService.currentJoin.value)
             assertEquals(JoinReason.BLEND, join.reason)
             assertTrue(join.playedMs >= 1_000)
@@ -490,8 +517,12 @@ class SessionHandoffTest {
             assertNull(session.player.currentMediaItem?.localConfiguration)
             assertTrue(browser.isConnected)
             assertQueueControls(browser)
-            waitFor { runBlocking { core.playback.snapshot().nowPlaying.song?.id == two.id } }
-            assertTrue(runBlocking { core.playback.snapshot().positionSeconds } >= 1.0)
+            waitFor { runBlocking { core.playback.snapshot().positionSeconds } >= 1.0 }
+            val history = ListeningHistory(storage)
+            waitFor { history.read(System.currentTimeMillis()).events.isNotEmpty() }
+            val event = history.read(System.currentTimeMillis()).events.single()
+            assertEquals(one.id, event.song.id)
+            assertEquals(!skip, event.completed)
             assertEquals(listOf(three), runBlocking { core.queue.songs() })
             browser.pause()
             waitFor { !incoming.playWhenReady }

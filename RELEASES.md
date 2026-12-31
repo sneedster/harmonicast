@@ -1,5 +1,13 @@
 # Releases
 
+## v1.1.35 — Now Playing during crossfades
+
+[Download the signed release](https://github.com/sneedster/harmonicast/releases/tag/v1.1.35).
+Version code **101** updates v1.1.34 in place.
+
+- During a Smart crossfade, the title, artist and cover art switch as soon as the next song fades in. The previous song finishes fading out in the background.
+- The progress bar, rating buttons and Android media controls follow the song on screen. Tap **Next** during the overlap to finish the fade without restarting the intro.
+
 ## v1.1.34 — Search beyond Plex
 
 [Download the signed release](https://github.com/sneedster/harmonicast/releases/tag/v1.1.34).

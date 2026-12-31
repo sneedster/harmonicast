@@ -33,6 +33,7 @@ class TransitionPlaybackTest {
         val listeners = mutableListOf<Player.Listener>()
         var gain = 1f
         var ready = true
+        var suppressed = false
         var ended = false
         var duration = 180_000L
         var play = false
@@ -51,6 +52,8 @@ class TransitionPlaybackTest {
                 "getCurrentPosition" -> position
                 "getPlaybackState" -> if (ended) Player.STATE_ENDED else if (ready) Player.STATE_READY else Player.STATE_BUFFERING
                 "getPlaybackParameters" -> PlaybackParameters.DEFAULT
+                "getPlaybackSuppressionReason" -> if (suppressed)
+                    Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS else Player.PLAYBACK_SUPPRESSION_REASON_NONE
                 "getPlayWhenReady" -> play
                 "setPlayWhenReady" -> { play = args!![0] as Boolean; Unit }
                 "play" -> { play = true; Unit }
@@ -108,8 +111,9 @@ class TransitionPlaybackTest {
         val core = LocalHarmonicastCore(source, storage, LocalPlexClient(storage, http))
         var allowed = true
         val errors = mutableListOf<Exception>()
+        var onAudibleIntro: () -> Unit = {}
         val engine = TransitionPlayback(scope, { current.player }, { core }, { allowed }, { settings },
-            ::item, { Deck().also(others::add).player }, { errors += it })
+            ::item, { Deck().also(others::add).player }, { errors += it }, { onAudibleIntro() })
 
         fun start() {
             runBlocking { core.queue.addPlaylist(listOf(song(2), song(3))) }
@@ -231,6 +235,58 @@ class TransitionPlaybackTest {
         engine.reset()
         assertFalse(incoming.released)
         assertEquals(song(3).id, runBlocking { core.queue.songs().single().id })
+    }
+
+    @Test fun seekAfterTheIntroStartsReleasesOnlyTheOutroAndKeepsTheNewLevel() = withFixture(level = true) {
+        val old = current
+        val results = mutableListOf<Pair<TrackJoin, Boolean>>()
+        onAudibleIntro = {
+            val handoff = checkNotNull(engine.finish { join, completed -> results += join to completed })
+            current = others.single()
+            assertSame(current.player, handoff.player)
+        }
+        val incoming = beginBlend()
+        assertSame(incoming, current)
+        assertFalse(old.released)
+        assertTrue(results.isEmpty())
+        assertEquals(.354f, incoming.gain, .01f)
+        incoming.position = 60_000L
+        engine.seeked()
+        assertTrue(old.released)
+        assertFalse(incoming.released)
+        assertEquals(.501f, incoming.gain, .01f)
+        assertFalse(engine.endOutro())
+        assertEquals(listOf(TrackJoin(song(2).id, JoinReason.BLEND, 2200) to false), results)
+        assertEquals(song(3).id, runBlocking { core.queue.songs().single().id })
+    }
+
+    @Test fun pauseAndFocusLossStillSilenceTheOutroIfTheNewSongIsBuffering() = withFixture {
+        val old = current
+        onAudibleIntro = {
+            checkNotNull(engine.finish { _, _ -> })
+            current = others.single()
+        }
+        val incoming = beginBlend()
+        incoming.ready = false
+        engine.playingChanged(false)
+        tick(100)
+        assertTrue(old.play)
+        assertEquals(1f, old.gain, .001f)
+        incoming.play = false
+        engine.syncOutro()
+        assertFalse(old.play)
+        incoming.play = true
+        incoming.suppressed = true
+        engine.syncOutro()
+        assertFalse(old.play)
+        incoming.suppressed = false
+        engine.syncOutro()
+        assertTrue(old.play)
+        old.ended = true
+        tick(100)
+        assertTrue(old.released)
+        assertFalse(incoming.released)
+        assertEquals(1f, incoming.gain, .001f)
     }
 
     @Test fun changingSettingsDuringAnAudibleBlendKeepsTheIntroAndAppliesThemAtHandoff() = withFixture(level = true) {

@@ -119,7 +119,7 @@ class HarmonicastMediaService : MediaLibraryService() {
             { nativeOutput == null && !nativeOutputBusy && !commands.busy && !playbackHistory.hasForward &&
                 selectionRequest?.isDone != false && !webSocketStopped },
             { TransitionSettings.read(api.storage) }, ::createMediaItem, { buildPlayer(false) },
-            { Log.w("HarmonicastMedia", "Preparation failed (${it.javaClass.simpleName})") })
+            { Log.w("HarmonicastMedia", "Preparation failed (${it.javaClass.simpleName})") }, ::startBlend)
     }
     private data class RoomPlayer(val address: String, val code: String, val name: String)
     private val roomPlayers = mutableMapOf<String, RoomPlayer>()
@@ -250,10 +250,16 @@ class HarmonicastMediaService : MediaLibraryService() {
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (player === exoPlayer && !playWhenReady) {
+                if (player !== exoPlayer) return
+                transitions.syncOutro()
+                if (!playWhenReady) {
                     pauseGeneration++
                     recovery.reset()
                 }
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                if (player === exoPlayer) transitions.syncOutro()
             }
 
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,
@@ -1292,7 +1298,8 @@ class HarmonicastMediaService : MediaLibraryService() {
             try {
                 Log.d("HarmonicastMedia", "Core event: $event")
                 if (event == CoreEvent.FORCE_SKIP) {
-                    advance("skip")
+                    // A down-vote targets the displayed song even during its intro.
+                    advance("forceSkip")
                 } else if (event == CoreEvent.CHANGED) {
                     scope.launch {
                         if (generation != webSocketGeneration || webSocketStopped) return@launch
@@ -1544,17 +1551,32 @@ class HarmonicastMediaService : MediaLibraryService() {
         playbackHistory.discardForward()
     }
 
+    private fun startBlend() {
+        val old = player
+        val previousOccurrence = occurrence
+        val handoff = transitions.finish { join, completed ->
+            recordOutgoing(old, completed, previousOccurrence)
+            if (occurrence == previousOccurrence + 1) currentJoin.value = join
+        } ?: return
+        reportPlexPlaybackState(PlexPlaybackState.STOPPED)
+        adoptPlayer(handoff)
+    }
+
+    private fun recordOutgoing(old: ExoPlayer, completed: Boolean, at: Long) {
+        val item = old.currentMediaItem ?: return
+        if (completed) recordPlaybackEvent(item, "complete", 1.0, at)
+        else {
+            val progress = if (old.duration > 0) (old.currentPosition.toDouble() / old.duration).coerceIn(0.0, 1.0) else 0.0
+            recordPlaybackEvent(item, "skip", progress, at)
+        }
+    }
+
     /** Make the already-playing second decoder the sole owner of focus and controls. */
     private fun adoptPlayer(handoff: AudioHandoff, skipped: Boolean = false) {
         val old = player
         val incoming = checkNotNull(handoff.player)
-        old.currentMediaItem?.let {
-            if (skipped) {
-                val progress = if (old.duration > 0) (old.currentPosition.toDouble() / old.duration).coerceIn(0.0, 1.0) else 0.0
-                recordPlaybackEvent(it, "skip", progress)
-                old.pause()
-            } else recordPlaybackEvent(it, "complete", 1.0)
-        }
+        if (!handoff.fading) recordOutgoing(old, !skipped, occurrence)
+        if (skipped) old.pause()
         currentIsAuto.set(!handoff.selection.expected.isManual)
         player = incoming
         observePlayer(incoming)
@@ -1564,17 +1586,17 @@ class HarmonicastMediaService : MediaLibraryService() {
         acceptCurrentItem(incoming.currentMediaItem, handoff)
         if (incoming.isPlaying) startPositionSaving() else stopPositionSaving()
         // Let Media3 finish dispatching the outgoing player's final callbacks.
-        scope.launch { old.release() }
+        if (!handoff.fading) scope.launch { old.release() }
     }
 
     private fun acceptCurrentItem(item: MediaItem?, handoff: AudioHandoff? = null) {
         recovery.reset()
-        currentJoin.value = handoff?.join
+        currentJoin.value = handoff?.takeUnless { it.fading }?.join
         occurrence++
         previousMediaItem = item
         if (item != null) playbackHistory.record(replaying ?: HistoryItem(item, currentIsAuto.get(), occurrence))
         replaying = null
-        transitions.trackChanged(handoff?.level)
+        if (handoff?.fading != true) transitions.trackChanged(handoff?.level)
         updateCustomLayout(radioQueueActive)
         syncCurrentPlaybackState(player.isPlaying)
         scheduleQueueCache()
@@ -1736,6 +1758,7 @@ class HarmonicastMediaService : MediaLibraryService() {
         recovery.reset()
         if (reason != "ended") restoreJob?.cancel()
         if (reason == "skip" && !startPlayback) {
+            if (transitions.endOutro()) return
             transitions.skipIntoBlend()?.let { handoff ->
                 reportPlexPlaybackState(PlexPlaybackState.STOPPED)
                 adoptPlayer(handoff, skipped = true)
@@ -1837,11 +1860,11 @@ class HarmonicastMediaService : MediaLibraryService() {
         }
     }
 
-    private fun recordPlaybackEvent(item: MediaItem, event: String, progress: Double) {
+    private fun recordPlaybackEvent(item: MediaItem, event: String, progress: Double, at: Long = occurrence) {
         // Moving on from an unavailable song says nothing about preference.
         // Keep it out of skips and automatic rating adjustments until it plays.
-        if (recordedOccurrence == occurrence || event == "skip" && failedOccurrence == occurrence) return
-        recordedOccurrence = occurrence
+        if (recordedOccurrence >= at || event == "skip" && failedOccurrence == at) return
+        recordedOccurrence = at
         val eventCore = core
         val song = localSong(item)
         // Record locally before the next selection. A Plex rating write may
@@ -1980,9 +2003,9 @@ class HarmonicastMediaService : MediaLibraryService() {
 
     override fun onDestroy() {
         getSharedPreferences("harmonicast", Context.MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(mixChanges)
-        currentJoin.value = null
         replaceTransport()
         transitions.reset()
+        currentJoin.value = null
         statePublication?.cancel()
         autoSearches.values.forEach { it.clear() }
         autoSearches.clear()

@@ -37,7 +37,13 @@ internal data class TrackJoin(val songId: String, val reason: JoinReason, val pl
     }
 }
 
-internal data class AudioHandoff(val selection: PreparedTrack, val level: Float, val player: ExoPlayer?, val join: TrackJoin)
+internal data class AudioHandoff(
+    val selection: PreparedTrack,
+    val level: Float,
+    val player: ExoPlayer?,
+    val join: TrackJoin,
+    val fading: Boolean,
+)
 
 /**
  * Main-thread owner of one speculative track. Gapless joins use the same
@@ -53,7 +59,12 @@ internal class TransitionPlayback(
     private val mediaItem: (Song) -> MediaItem,
     private val newPlayer: () -> ExoPlayer,
     private val failed: (Exception) -> Unit,
+    private val onAudibleIntro: () -> Unit,
 ) {
+    private class Outro(val player: ExoPlayer, val join: TrackJoin, val ended: (TrackJoin, Boolean) -> Unit) {
+        var playedMs = join.playedMs
+    }
+    private var outro: Outro? = null
     private var preparation: Job? = null
     private var leveling: Job? = null
     private var pausedStandby: Job? = null
@@ -122,6 +133,15 @@ internal class TransitionPlayback(
                 if (current === active() && !current.isPlaying && !overlapping && !staged) cancelNext()
             }
         }
+    }
+
+    /** A buffering intro can still be paused or lose focus without another
+     * isPlaying change. Only play the outro while playback is requested. */
+    fun syncOutro() {
+        val old = outro?.player ?: return
+        val current = active()
+        old.playWhenReady = current.playWhenReady &&
+            current.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
     }
 
     fun queueChanged() {
@@ -266,8 +286,16 @@ internal class TransitionPlayback(
             incoming.addListener(listener)
             incoming.setMediaItem(next)
             incoming.prepare()
-            while (secondary === incoming) {
+            while (secondary === incoming || outro?.player === player) {
                 val left = remaining(player)
+                if (outro != null) {
+                    // Sample here so a later seek isn't counted as overlap.
+                    outro?.playedMs = incoming.currentPosition
+                    if (left <= 0 || player.playbackState != Player.STATE_READY) {
+                        endOutro(completed = left <= 0 || player.playbackState == Player.STATE_ENDED)
+                        return
+                    }
+                }
                 if (left <= 0) return
                 if (!player.isPlaying) {
                     delay(200)
@@ -309,12 +337,17 @@ internal class TransitionPlayback(
                 val (outGain, inGain) = plan.gains(elapsed)
                 player.volume = level * outGain
                 incoming.volume = nextLevel * inGain
+                // play() can start a silent lead-in. Wait for both the media
+                // clock and the gain envelope before changing Now Playing.
+                if (secondary === incoming && inGain > 0f && incoming.isPlaying && incoming.currentPosition > 0L) {
+                    onAudibleIntro()
+                }
                 delay(20)
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             failed(e)
-            fallback()
+            if (outro?.player === player) endOutro(completed = false) else fallback()
         }
     }
 
@@ -327,7 +360,7 @@ internal class TransitionPlayback(
     }
 
     /** Only an exact, still-eligible occurrence can leave the request queue. */
-    fun finish(automaticItem: MediaItem? = null): AudioHandoff? {
+    fun finish(automaticItem: MediaItem? = null, onOutroEnd: ((TrackJoin, Boolean) -> Unit)? = null): AudioHandoff? {
         val prediction = expected ?: return null
         val incoming = secondary
         val started = if (automaticItem != null) staged && automaticItem.mediaId == prediction.song.id
@@ -335,20 +368,41 @@ internal class TransitionPlayback(
                 incoming.playWhenReady && (incoming.playbackState == Player.STATE_READY ||
                     incoming.playbackState == Player.STATE_BUFFERING && incoming.currentPosition > 0L)
         if (!started || !allowed() || source()?.consumePrepared(prediction) != true) return null
-        preparation?.cancel()
-        preparation = null
         expected = null
-        overlapping = false
         staged = false
         secondaryListener?.let { incoming?.removeListener(it) }
         secondaryListener = null
         secondary = null
         val join = if (incoming == null) TrackJoin(prediction.song.id, gaplessReason)
             else TrackJoin(prediction.song.id, JoinReason.BLEND, incoming.currentPosition.coerceAtLeast(0))
-        return AudioHandoff(prediction, nextLevel, incoming, join)
+        if (onOutroEnd != null && incoming != null) {
+            // Ownership changes once. Keep this same gain loop running until
+            // the outro ends, with no reset or seek of the incoming player.
+            outro = Outro(active(), join, onOutroEnd)
+        } else {
+            preparation?.cancel()
+            preparation = null
+            overlapping = false
+        }
+        return AudioHandoff(prediction, nextLevel, incoming, join, fading = outro != null)
+    }
+
+    fun endOutro(completed: Boolean = false, reschedule: Boolean = true): Boolean {
+        val tail = outro ?: return false
+        outro = null
+        preparation?.cancel()
+        preparation = null
+        overlapping = false
+        level = nextLevel
+        active().volume = level
+        tail.ended(tail.join.copy(playedMs = tail.playedMs), completed)
+        tail.player.release()
+        if (reschedule) trackChanged(level)
+        return true
     }
 
     fun cancelNext(): PreparedTrack? {
+        endOutro(reschedule = false)
         pausedStandby?.cancel()
         pausedStandby = null
         val prediction = expected

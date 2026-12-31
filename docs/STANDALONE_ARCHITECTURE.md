@@ -15,10 +15,12 @@ The app queue is authoritative. Each occurrence has its own local identifier.
 Before a prepared track starts, the service checks the queue generation,
 the first occurrence, the minimum rating and repeat eligibility again.
 An ordered join uses a private Media3 item.
-A measured overlap starts a separate player near the ending and transfers the
-session to that player without restarting the track. The session exposes
-the current song while the browser serves the request queue. A room receiver
-does not participate in this local handoff.
+A measured overlap starts a separate player near the ending. Once its clock
+advances at nonzero gain, the app takes the song from the queue and switches
+Now Playing, artwork and the Android media session to that player. The
+outgoing player finishes its fade in the background. Its history entry and
+the measured overlap are recorded when the fade ends. A room receiver does
+not participate in this local handoff.
 
 Plex playlist runs keep repeated occurrences. Local smart lists freeze the
 matching track IDs at launch. Large orders live under the app’s no-backup
